@@ -204,7 +204,7 @@ public final class BridgeServer: @unchecked Sendable {
 
     private func answer(_ request: BridgeRequest, _ cancellation: Cancellation) -> BridgeResponse {
         switch request.command {
-        case .on, .off, .use: return handler.handle(request, cancellation: cancellation)
+        case .on, .off, .use, .proxyOn, .proxyOff: return handler.handle(request, cancellation: cancellation)
         case .status, .diagnostics, .journal:
             guard reads.wait(timeout: .now()) == .success else { return BridgeResponse(command: request.command, failure: .busy) }
             defer { reads.signal() }

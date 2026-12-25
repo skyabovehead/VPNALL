@@ -112,7 +112,7 @@ public struct BridgeResponse: Codable, Equatable, Sendable {
         case .status, .diagnostics:
             guard exitCode != nil else { throw GuardError.malformedResponse }
         case .journal: break
-        case .on, .off, .use:
+        case .on, .off, .use, .proxyOn, .proxyOff:
             guard let exitCode else { throw GuardError.malformedResponse }
             guard exitCode == 0 else { throw GuardError.commandFailed(expected, output: output) }
         }

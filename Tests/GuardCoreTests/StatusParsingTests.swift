@@ -85,6 +85,18 @@ func fixture(_ name: String) throws -> GuardStatus {
         }
     }
 
+    @Test func proxy() throws {
+        let on = try fixture("servers"), off = try fixture("tunnel")
+        #expect(on.proxy == .on && off.proxy == .off && on.indicator == .closed)
+        #expect(on.confirms(.proxyOn, elapsed: 1) && !on.confirms(.proxyOff, elapsed: 1))
+        #expect(off.confirms(.proxyOff, elapsed: 1) && !off.confirms(.proxyOn, elapsed: 1))
+        // Не удалось узнать или vpn-guard старый: ничего не подтверждено, но и защита от этого не хуже.
+        for text in [off.rawText.replacingOccurrences(of: "Прокси: выключен", with: "Прокси: не проверить"), off.rawText.replacingOccurrences(of: "Прокси: выключен\n", with: "")] {
+            let status = GuardStatus(parsing: text, exitCode: 0)
+            #expect(status.proxy == nil && !status.confirms(.proxyOn, elapsed: 1) && !status.confirms(.proxyOff, elapsed: 1) && status.indicator == .closed)
+        }
+    }
+
     @Test func whatConfirmsUse() throws {
         let status = try fixture("servers"), us = ServerName("US-MA-301"), nl = ServerName("NL-FREE-12")
         #expect(status.confirms(.use, server: us, elapsed: 5))

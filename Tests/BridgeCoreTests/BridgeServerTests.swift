@@ -34,11 +34,11 @@ import Testing
         for command in GuardCommand.allCases {
             #expect(try await client.send(command, server: command.needsServer ? ServerName("NL-FREE-12") : nil).command == command)
         }
-        #expect(script.calls == [.status, .test, .on, .status, .status, .off, .status, .use, .status, .status])
+        #expect(script.calls == [.status, .test, .on, .status, .status, .off, .status, .use, .status, .status, .proxyOn, .status, .proxyOff, .status])
     }
 
     @Test func injectionNeverReachesScript() throws {
-        for line in ["VPNALL/1 status; id\n", "VPNALL/1 on && id\n", "VPNALL/1 set-conf /tmp/x\n", "VPNALL/1 pause\n", "VPNALL/1 use\n", "VPNALL/1 use ../wg\n", "VPNALL/1 use NL-1;id\n", "VPNALL/1 use NL-1 --x\n", "GET / HTTP/1.1\r\n\r\n", "", String(repeating: "x", count: 5000)] {
+        for line in ["VPNALL/1 status; id\n", "VPNALL/1 on && id\n", "VPNALL/1 set-conf /tmp/x\n", "VPNALL/1 pause\n", "VPNALL/1 proxy-on 192.0.2.1\n", "VPNALL/1 proxyOn\n", "VPNALL/1 use\n", "VPNALL/1 use ../wg\n", "VPNALL/1 use NL-1;id\n", "VPNALL/1 use NL-1 --x\n", "GET / HTTP/1.1\r\n\r\n", "", String(repeating: "x", count: 5000)] {
             // На длинный мусор сервер вправе закрыть соединение, не дочитав.
             guard let data = try? raw(line), !data.isEmpty else { continue }
             #expect(throws: GuardError.rejected(.badRequest)) { try BridgeResponse.decode(data, for: .status) }

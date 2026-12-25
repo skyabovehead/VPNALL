@@ -12,6 +12,7 @@ final class FakeScript: GuardExecuting {
         var failure: BridgeFailure?
         var gate: DispatchSemaphore?
         var isOn: Bool?
+        var proxy: Bool?
     }
     static let onText = "Служба local.vpn-guard: загружена\nСлужба local.vpn-guard-watchdog: загружена\nРежим: closed (запуск), обновлён 0 с назад\nФайрвол: включён, правила совпадают\nЗапрет проверен пробным пакетом 0 с назад"
     static let offText = "ПЛОХО: служба local.vpn-guard НЕ загружена\nПЛОХО: служба local.vpn-guard-watchdog НЕ загружена"
@@ -26,13 +27,19 @@ final class FakeScript: GuardExecuting {
         if let expected, expected != generation() { throw BridgeError(.stateChanged) }
         let (code, failure, gate, isOn) = state.withLockUnchecked { state in
             state.calls.append(action)
-            if action == .use { state.server = server } else if action.changesState { state.isOn = action == .on }
-            return (state.codes[action] ?? 0, state.failure, state.gate, state.isOn)
+            switch action {
+            case .use: state.server = server
+            case .on, .off: state.isOn = action == .on
+            case .proxyOn, .proxyOff: state.proxy = action == .proxyOn
+            case .status, .test: break
+            }
+            return (state.codes[action] ?? 0, state.failure, state.gate, state.isOn ?? state.proxy.map { _ in true })
         }
         gate?.wait()
         if let failure { throw BridgeError(failure) }
         guard action == .status, let isOn else { return ScriptResult(exitCode: code, output: "вывод \(action.rawValue)") }
-        return ScriptResult(exitCode: code, output: (isOn ? Self.onText : Self.offText) + (state.withLock { $0.server }.map { "\nСервер VPN: \($0.text)" } ?? ""))
+        return ScriptResult(exitCode: code, output: (isOn ? Self.onText : Self.offText) + (state.withLock { $0.server }.map { "\nСервер VPN: \($0.text)" } ?? "")
+            + (state.withLock { $0.proxy }.map { "\nПрокси: \($0 ? "включён" : "выключен")" } ?? ""))
     }
 
     /// Число выполненных on и off.

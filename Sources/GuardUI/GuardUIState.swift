@@ -201,7 +201,7 @@ public struct GuardUIState: Equatable, Sendable {
         case .on: canTurnOn
         case .off: canTurnOff
         case .use: server.map(switchableServers.contains) ?? false
-        case .status, .journal, .diagnostics: false
+        case .status, .journal, .diagnostics, .proxyOn, .proxyOff: false
         }
     }
 }

@@ -33,6 +33,11 @@ public struct GuardStatus: Equatable, Sendable {
     /// Выбранный сервер и остальные из списка root. nil и пусто, если vpn-guard старый или в файле Proton нет имени.
     public private(set) var server: ServerName?
     public private(set) var otherServers: [ServerName] = []
+    /// Куда ведёт системная настройка прокси. nil, если vpn-guard старый или не смог узнать.
+    public enum Proxy: String, Sendable {
+        case on = "включён", off = "выключен", other = "в macOS стоит другой"
+    }
+    public private(set) var proxy: Proxy?
     public private(set) var disabledServices: [String] = []
     public private(set) var trial: String?
     public private(set) var warnings: [String] = []
@@ -87,6 +92,8 @@ public struct GuardStatus: Equatable, Sendable {
         case .use:
             // При выключенной защите меняется только конфиг. При включённой служба должна заново всё проверить, как после on.
             return chosen != nil && server == chosen && (switchedOff || confirms(.on, elapsed: elapsed))
+        case .proxyOn: return proxy == .on
+        case .proxyOff: return proxy == .off || proxy == .other
         case .status, .journal, .diagnostics: return false
         }
     }
@@ -114,6 +121,7 @@ public struct GuardStatus: Equatable, Sendable {
                 if let name = ServerName(rest) { set(\.server, name) } else { contradictory = true }
             }
             else if let rest = line.after("Можно выбрать: ") { otherServers = rest.split(separator: " ").compactMap { ServerName($0) } }
+            else if let rest = line.after("Прокси: ") { if let value = Proxy(rawValue: rest) { set(\.proxy, value) } }
             else if let rest = line.after("Запасной барьер: выключены сетевые службы: ") {
                 disabledServices = rest.split(separator: ";").map(String.init)
             } else if line.hasPrefix("Пробный ") { trial = line }

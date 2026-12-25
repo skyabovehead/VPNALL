@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     private let model: GuardModel
+    private let proxy: ProxyModel
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private var window: NSWindow?
@@ -14,15 +15,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     init(forceDemo: Bool) {
         model = GuardModel(forceDemo: forceDemo)
+        proxy = ProxyModel(model: model)
         super.init()
     }
 
-    /// Меню на экране не видно, но без него в окне не работают ⌘C, ⌘A и ⌘W.
+    /// Меню на экране не видно, но без него в окне и в полях не работают ⌘C, ⌘V, ⌘A и ⌘W.
     private func makeMenu() -> NSMenu {
         let main = NSMenu()
         for (title, items) in [
             ("VPNALL", [("Закрыть приложение", #selector(NSApplication.terminate(_:)), "q")]),
-            ("Правка", [("Скопировать", #selector(NSText.copy(_:)), "c"), ("Выбрать все", #selector(NSText.selectAll(_:)), "a")]),
+            ("Правка", [("Вырезать", #selector(NSText.cut(_:)), "x"), ("Скопировать", #selector(NSText.copy(_:)), "c"), ("Вставить", #selector(NSText.paste(_:)), "v"), ("Выбрать все", #selector(NSText.selectAll(_:)), "a")]),
             ("Окно", [("Закрыть окно", #selector(NSWindow.performClose(_:)), "w")]),
         ] {
             let menu = NSMenu(title: title), item = NSMenuItem()
@@ -45,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.delegate = self
         let panel = NSHostingController(rootView: ControlPanel(
             model: model,
+            proxy: proxy,
             openDetails: { [weak self] in self?.openDetails() },
             quit: { NSApp.terminate(nil) }))
         // Высота панели меняется вместе с содержимым.
@@ -71,6 +74,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showPanel()
         return false
+    }
+
+    /// Уйти, оставив программы направленными к посреднику, нельзя: у них пропала бы сеть.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            // Мост может молчать, а выход и завершение сеанса задерживать надолго нельзя.
+            let limit = Task { try await Task.sleep(for: .seconds(10)); NSApp.reply(toApplicationShouldTerminate: true) }
+            await proxy.quit()
+            limit.cancel()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     private func show(_ ui: GuardUIState) {

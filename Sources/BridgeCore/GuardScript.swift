@@ -5,8 +5,9 @@ import GuardCore
 /// сюда намеренно не входят: файлы и ключи через мост не передаются.
 public enum ScriptAction: String, CaseIterable, Sendable {
     case status, test, on, off, use
+    case proxyOn = "proxy-on", proxyOff = "proxy-off"
 
-    var changesState: Bool { self == .on || self == .off || self == .use }
+    var changesState: Bool { self != .status && self != .test }
 
     /// Сколько мост ждёт ответа. status и test по истечении прерываются, on и off - нет.
     var timeout: TimeInterval {
@@ -15,6 +16,7 @@ public enum ScriptAction: String, CaseIterable, Sendable {
         case .test: 50
         case .on, .use: 130
         case .off: 270
+        case .proxyOn, .proxyOff: 100
         }
     }
 

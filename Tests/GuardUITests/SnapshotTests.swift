@@ -1,5 +1,6 @@
 import AppKit
 import GuardCore
+import ProxyRelay
 import SwiftUI
 import Testing
 @testable import GuardUI
@@ -39,8 +40,8 @@ private let snapshotDirectory = ProcessInfo.processInfo.environment["VPNALL_SNAP
         }
     }
 
-    private func savePanel(_ model: GuardModel, _ name: String) throws {
-        try save(ControlPanel(model: model, openDetails: {}, quit: {}), name)
+    private func savePanel(_ model: GuardModel, _ name: String, proxy: ProxyModel? = nil) throws {
+        try save(ControlPanel(model: model, proxy: proxy ?? ProxyModel(model: model, store: MemoryStore(), preferences: .temporary()), openDetails: {}, quit: {}), name)
     }
 
     @Test func demo() async throws {
@@ -92,6 +93,27 @@ private let snapshotDirectory = ProcessInfo.processInfo.environment["VPNALL_SNAP
         try savePanel(bridgeless, "live-checking")
         await bridgeless.tick()
         try savePanel(bridgeless, "live-no-bridge")
+    }
+
+    @Test func proxyPanels() async throws {
+        func proxy(_ model: GuardModel, wanted: Bool, _ failure: ProxyFailure? = nil) throws -> ProxyModel {
+            let preferences = UserDefaults.temporary()
+            preferences.set(true, forKey: ProxyModel.savedKey)
+            preferences.set(wanted, forKey: ProxyModel.wantedKey)
+            return ProxyModel(model: model, store: MemoryStore(try ProxySettings(kind: .socks5, host: "192.0.2.10", port: "1080", user: "user", password: "secret")),
+                              preferences: preferences, check: { _ in failure }, makeRelay: { _, _ in FakeRelay() })
+        }
+        let (on, _) = await live(tunnelText + Self.servers + "Прокси: включён\n")
+        let running = try proxy(on, wanted: true)
+        await running.sync()
+        try savePanel(on, "live-proxy-on", proxy: running)
+        let (off, _) = await live(tunnelText + Self.servers + "Прокси: выключен\n")
+        let refused = try proxy(off, wanted: false, .badLogin)
+        try savePanel(off, "live-proxy-off", proxy: refused)
+        await refused.turnOn()
+        try savePanel(off, "live-proxy-refused", proxy: refused)
+        refused.edit()
+        try savePanel(off, "live-proxy-form", proxy: refused)
     }
 
     @Test func details() async throws {

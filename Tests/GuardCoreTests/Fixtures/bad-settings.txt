@@ -1,6 +1,7 @@
 Служба local.vpn-guard: загружена
 Служба local.vpn-guard-watchdog: загружена
 ОШИБКА: нет файла настроек /Library/Application Support/vpn-guard/settings
+Прокси: выключен
 На экране: mac
 mac: не проверить, вышел ли
 Быстрое переключение: выключено

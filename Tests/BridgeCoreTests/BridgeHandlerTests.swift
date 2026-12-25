@@ -27,6 +27,14 @@ import Testing
         #expect(handler.handle(request(.use)).exitCode == 1)
     }
 
+    @Test func proxyIsConfirmedByStatus() {
+        let handler = makeHandler()
+        #expect(handler.handle(request(.proxyOn)).exitCode == 0 && handler.handle(request(.proxyOff)).exitCode == 0)
+        #expect(script.calls == [.proxyOn, .status, .proxyOff, .status])
+        script.setCode(1, for: .proxyOn)
+        #expect(handler.handle(request(.proxyOn)).exitCode == 1)
+    }
+
     /// off открывает сеть всем профилям, поэтому его вызывает только явная команда off.
     @Test func onlyOffOpensNetwork() {
         let handler = makeHandler()

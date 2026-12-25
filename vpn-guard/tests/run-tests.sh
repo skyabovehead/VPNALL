@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 [ "$(id -u)" != 0 ] || { echo "Запускай без sudo"; exit 1; }
 # Порядок запуска: долгие части первыми. Печатаются они по мере готовности.
 STATUS_PARTS="testhang statushang1 statushang2 statushang3 statusall statusend"
-PARTS="$STATUS_PARTS start setup servers procs stale flow2 flow1 lock switch hang2 txn hang1 broken barrier crash1 crash2 crash3 trial service rollback logic cleanup static"
+PARTS="$STATUS_PARTS start setup servers proxy procs stale flow2 flow1 lock switch hang2 txn hang1 broken barrier crash1 crash2 crash3 trial service rollback logic cleanup static"
 # Больше не запускать: предел одной команды в тестах 1 с, и под полной нагрузкой исправная команда в него не уложится.
 SLOTS=11
 
@@ -223,6 +223,11 @@ case "$1" in
   -listnetworkserviceorder) echo 'An asterisk (*) denotes that a network service is disabled.'; n=0
     while read -r st name; do n=$((n+1)); [ "$st" = on ] && m=$n || m='*'; echo "($m) $name"
       case "$name" in ProtonVPN) echo '(Hardware Port: ch.protonvpn.mac, Device: )' ;; *) echo "(Hardware Port: $name, Device: en$n)" ;; esac; echo; done < "$S/services" ;;
+  # Прокси службы: файл px.<вид>.<служба> с адресом и портом, если включён.
+  -getwebproxy|-getsecurewebproxy) k=${1#-get}; k=${k%proxy}; [ ! -f "$S/px.noread" ] || { echo "error"; exit 0; }
+    read -r h p < "$S/px.$k.${2//\//_}" 2>/dev/null && e=Yes || e=No; printf 'Enabled: %s\nServer: %s\nPort: %s\nAuthenticated Proxy Enabled: 0\n' "$e" "$h" "${p:-0}" ;;
+  -setwebproxystate|-setsecurewebproxystate) [ ! -f "$S/px.stuck" ] || exit 0; k=${1#-set}; k=${k%proxystate}; [ "$3" = off ] || exit 9; rm -f "$S/px.$k.${2//\//_}" ;;
+  -setwebproxy|-setsecurewebproxy) [ ! -f "$S/px.fail" ] || { echo "denied" >&2; exit 1; }; k=${1#-set}; k=${k%proxy}; echo "$3 $4" > "$S/px.$k.${2//\//_}" ;;
   -setnetworkserviceenabled) [ ! -f "$S/net.fail" ] || { echo "denied" >&2; exit 1; }
     grep -Eq "^(on|off) $2\$" "$S/services" || exit 4; sed -i '' -E "s|^(on\|off) $2\$|$3 $2|" "$S/services" ;;
   *) exit 9 ;;
@@ -249,7 +254,7 @@ cat > "$T/m/job" <<'M'
 [ "$1" != local.vpn-guard ] || mkdir -p "$S/../run"
 while [ -d "$S/jobs" ]; do
   if [ "$1" = local.vpn-guard ] && [ ! -f "$S/job.silent" ] && [ ! -f "$S/stopping.$1" ]; then
-    printf 'mode=closed\ntime=%s\npid=%s\ndetail=x\n' "$(date +%s)" "$$" > "$S/../run/state.new" && mv -f "$S/../run/state.new" "$S/../run/state"
+    printf 'mode=%s\ntime=%s\npid=%s\ndetail=x\n' "$(cat "$S/job.mode" 2>/dev/null || echo closed)" "$(date +%s)" "$$" > "$S/../run/state.new" && mv -f "$S/../run/state.new" "$S/../run/state"
   fi
   sleep 0.2
 done
@@ -335,6 +340,13 @@ elif [ -f "$S/route.leak" ]; then echo "interface: en0"
 else echo "interface: utun9"; fi
 M
 mk scutil <<'M'
+if [ "$1" = --proxy ]; then
+  echo '<dictionary> {'
+  [ ! -f "$S/px.system" ] || cat "$S/px.system"
+  for k in web secureweb; do n=HTTP; [ "$k" = web ] || n=HTTPS
+    if [ ! -f "$S/px.ignored" ] && read -r h p < "$S/px.$k.Wi-Fi"; then printf '  %sEnable : 1\n  %sPort : %s\n  %sProxy : %s\n' $n $n "$p" $n "$h"; fi 2>/dev/null; done
+  printf '  __SCOPED__ : <dictionary> {\n    en0 : <dictionary> {\n      HTTPEnable : 1\n    }\n  }\n}\n'; exit 0
+fi
 in=$(cat); echo "$in" >> "$S/scutil"
 case "$in" in
   "show State:/Network/Global/IPv4"*) if [ -f "$S/down" ] || [ -f "$S/nonet" ] || ! grep -q '^on Wi-Fi' "$S/services"; then echo "  No such key"
@@ -358,6 +370,10 @@ M
 cat > "$WGGO" <<'M'
 #!/bin/bash
 echo $$ >> "$S/wgpids"; echo utun9 > "$WG_TUN_NAME_FILE"
+if [ -f "$S/wgnoise" ]; then for i in 1 2 3; do
+  echo "ERROR: (utun9) 2026/01/01 09:00:0$i peer(AAAA…BBBB) - Failed to send data packets: write udp4: can't assign requested address"
+  echo "ERROR: (utun9) 2026/01/01 09:00:0$i peer(AAAA…BBBB) - Failed to create message" >&2
+done; fi
 exec sleep 60
 M
 chmod +x "$WG" "$WGGO"
@@ -370,7 +386,7 @@ printf 'GUARD_USER=mac\nOPEN_USER=family\n' > "$SETTINGS"
 reset() {
   # Подставные службы и wireguard-go прошлой проверки: только из своей группы и только по своему пути.
   while pkill -KILL -g 0 -f "$T/s/\.\./|^/bin/bash $WGGO"; do sleep 0.05; done
-  rm -rf "$S" "$RUN" "$NETFILE" "$TRIAL"; mkdir -p "$S" "$RUN"; : > "$S/pf.rules"; : > "$S/calls"; touch "$S/pf.main"
+  rm -rf "$S" "$RUN" "$NETFILE" "$TRIAL" "$PROXYFILE"; mkdir -p "$S" "$RUN"; : > "$S/pf.rules"; : > "$S/calls"; touch "$S/pf.main"
   echo mac > "$S/console"; echo gui > "$S/session"; echo ok > "$S/hs"; echo en0 > "$S/phys"; echo 192.0.2.1 > "$S/gw"; echo 0 > "$S/fus"
   printf 'on Wi-Fi\non USB 10/100 LAN\noff Old Adapter\non ProtonVPN\n' > "$S/services"
   MODE=; LOADED=; FLUSH=; NEXT_TRY=0; FAILS=0; PHYS=; GW=; WHY=; RECHECK=1; CHECKED_AT=0; ROUTER_OK=; DEAD_SINCE=; MAIN_PID=; ROLE=
@@ -672,6 +688,13 @@ t "open: запрет для uid 502 остался" grep -q 'user 502' "$S/pf.r
 echo root > "$S/console"; tick; t "окно входа -> closed" shut
 reset; tick; rm -f "$RUN/tun.name"; echo family > "$S/console"; echo none > "$S/session"; tick
 t "потерянный файл туннеля не прячет wireguard-go" eq "$(wg_pids)" ""
+reset; touch "$S/wgnoise"; tick; wait_for 3 eval '[ "$(grep -c . "$RUN/wg.log")" = 6 ]'; out=$(LOG_TO_FILE=; tunnel_down 2>&1); rm -f "$S/wgnoise"
+t "сообщения wireguard-go: повтор одной строкой" eq "$out" "wireguard-go: peer(AAAA…BBBB) - Failed to create message (повторов: 3)"
+t "и в следующий раз не повторяются" eq "$(LOG_TO_FILE=; tunnel_down 2>&1)" ""
+reset; tick; echo "ERROR: (utun9) 2026/01/01 09:00:00 x" >> "$RUN/wg.log"; out=$(LOG_TO_FILE=; tick 2>&1)
+t "маленький файл сообщений не трогается" eval 'eq "$out" "" && [ -s "$RUN/wg.log" ]'
+out=$(LOG_TO_FILE=; LOG_MAX=5; tick 2>&1)
+t "файл сообщений не растёт без конца" eval 'has "$out" "wireguard-go: x" && [ ! -s "$RUN/wg.log" ]'
 reset; tick; : > "$S/pf.rules"; tick; t "сброшенные правила восстановлены" has_tun
 reset; tick; rm "$S/pf.on"; tick; t "выключенный pf включён снова" test -f "$S/pf.on"
 reset; rm "$S/pf.main"; tick; t "точка com.apple восстановлена" test -f "$S/pf.main"
@@ -874,7 +897,7 @@ touch "$T/stop"; wait "$A" "$B"; t "R18: status в цикле не портит 
 t "R18: файл ошибок pf у команд свой" eval 'no grep -n "pf\$ROLE\.err" "$HERE/vpn-guard.sh" && no eval "ls \"$RUN\" | grep -q \"^pf.err\""'
 fi
 
-case "$PART" in setup|servers)
+case "$PART" in setup|servers|proxy)
 # Копия исходников, в ней все пути и программы подставные, root не нужен.
 SRC="$T/src"; mkdir "$SRC"; cp "$HERE"/*.sh "$HERE"/*.plist "$SRC/"
 cat "$T/env.sh" - >> "$T/shim" <<'M'
@@ -966,6 +989,46 @@ t "update: службы молчат -> прежняя версия" eval '[ "$r
 echo '# changed' >> "$T/plist"; t "update: другой plist -> отказ" eval '! update --yes >/dev/null && is_old'
 installed; "$LAUNCHCTL" bootout "system/$W"; t "update: одна служба -> отказ" eval '! update --yes >/dev/null && is_old'
 command_of off >/dev/null; t "update при выключенной защите ничего не запускает" eval 'update --yes >/dev/null && is_new && unloaded'
+fi
+
+if [ "$PART" = proxy ]; then
+px() { cat "$S"/px.*web.* 2>/dev/null | sort | uniq -c | tr -s ' ' | tr '\n' ';'; }
+ours=" 4 127.0.0.1 17895;"   # две включённые службы, по два вида
+protected; echo tunnel > "$S/job.mode"; wait_for 10 grep -q '^mode=tunnel' "$RUN/state"
+rm -f "$NETFILE" "$S/down"; sed -i '' -E 's/^off (Wi-Fi|USB)/on \1/' "$S/services"
+t "status: прокси выключен" eval 'has "$(command_of status)" "Прокси: выключен"'
+was=$(cat "$S/pf.rules"); : > "$S/calls"
+out=$(call proxy_command on); rc=$?
+t "proxy-on: включён" eval 'eq "$rc:$out" "0:Прокси включён" && eq "$(px)" "$ours" && [ -f "$PROXYFILE" ]'
+t "proxy-on: выключенную службу и VPN Proton не тронул" no grep -qE 'set.*proxy (Old Adapter|ProtonVPN)' "$S/calls"
+t "proxy-on: правила pf прежние" eq "$(cat "$S/pf.rules")" "$was"
+t "status: прокси включён" eval 'has "$(command_of status)" "Прокси: включён"'
+t "proxy-on: повтор безвреден" eval 'call proxy_command on >/dev/null && eq "$(px)" "$ours"'
+echo "192.0.2.77 8080" > "$S/px.web.Old Adapter"
+t "proxy-off: убрана только наша настройка" eval 'eq "$(call proxy_command off)" "Прокси выключен" && eq "$(px)" " 1 192.0.2.77 8080;" && [ ! -f "$PROXYFILE" ]'
+: > "$S/calls"; t "proxy-off: повтор ничего не трогает" eval 'call proxy_command off >/dev/null && ! grep -q networksetup "$S/calls"'
+rm -f "$S"/px.*
+
+for v in 'HTTPEnable : 1' 'SOCKSEnable : 1' 'ProxyAutoConfigEnable : 1'; do echo "  $v" > "$S/px.system"
+  out=$(call proxy_command on); rc=$?; t "чужой прокси (${v% : 1}) -> отказ" eval '[ "$rc" != 0 ] && has "$out" "другой прокси" && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'; done
+t "status: чужой прокси" eval 'has "$(command_of status)" "Прокси: в macOS стоит другой"'; rm "$S/px.system"
+touch "$S/px.ignored"; out=$(call proxy_command on); rc=$?; rm "$S/px.ignored"
+t "macOS не применила -> отказ, всё убрано" eval '[ "$rc" != 0 ] && has "$out" "Настройка возвращена" && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
+touch "$S/px.fail"; out=$(call proxy_command on); rc=$?; rm "$S/px.fail"
+t "networksetup отказал -> отказ, всё убрано" eval '[ "$rc" != 0 ] && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
+call proxy_command on >/dev/null
+for v in stuck noread; do touch "$S/px.$v"; out=$(call proxy_command off); rc=$?; rm "$S/px.$v"
+  t "proxy-off ($v): не убран -> не успех, метка осталась" eval '[ "$rc" != 0 ] && [ -f "$PROXYFILE" ]'; done
+hold; t "при занятой метке отказ" no call proxy_command off >/dev/null; kill -KILL "$H"; wait "$H" 2>/dev/null
+out=$(call off); rc=$?; t "off убирает прокси" eval 'eq "$rc" 0 && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
+out=$(call proxy_command on); rc=$?; t "защита выключена -> прокси не включить" eval '[ "$rc" != 0 ] && has "$out" "поверх работающего VPN" && [ -z "$(px)" ]'
+
+start_tunnel; WHY=; proxy_on; t "прокси стоит" eq "$(px)" "$ours"
+echo closed > "$S/hs"; tick; t "VPN пропал: прокси остаётся, сеть закрыта" eval 'shut && eq "$(px)" "$ours"'
+family_free; NEXT_TRY=0; tick; tick; t "второй профиль: прокси убран" eval 'eq "$MODE" open && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
+start_tunnel; proxy_on; touch "$S/px.stuck"; family_free; tick; tick
+t "прокси не убирается -> сеть всё равно по правилам" eval 'eq "$MODE" open && [ -f "$PROXYFILE" ]'
+rm "$S/px.stuck"; tick; t "и убирается при следующей попытке" eval '[ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
 fi
 
 if [ "$PART" = setup ]; then

@@ -8,6 +8,9 @@ public enum GuardCommand: String, CaseIterable, Codable, Sendable {
     case status, journal, diagnostics, on, off
     /// Выбрать сервер VPN. Защиту не снимает, поэтому пароля не требует.
     case use
+    /// Направить программы к посреднику приложения или вернуть как было. Адрес и пароль прокси мосту не передаются.
+    /// Весь трафик по-прежнему идёт через VPN, поэтому пароля администратора эти команды не требуют.
+    case proxyOn = "proxy-on", proxyOff = "proxy-off"
 
     /// Команда открывает сеть. Для неё мост требует пароль администратора.
     public var weakensProtection: Bool { self == .off }
@@ -21,6 +24,7 @@ public enum GuardCommand: String, CaseIterable, Codable, Sendable {
         case .diagnostics: 70
         case .on, .use: 210
         case .off: 450
+        case .proxyOn, .proxyOff: 180
         }
     }
 }

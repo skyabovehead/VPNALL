@@ -44,11 +44,13 @@ STATUS_TMPDIR=/tmp  # каталог только для краткоживущ�
 MTU_DEFAULT=1420
 # Адрес внутри 127/8, на котором ничего нет: пробный пакет туда не покидает Mac.
 CANARY=127.77.77.77
+PROXY_PORT=17895    # здесь приложение VPNALL держит посредника; тот же номер в ProxyRelay.port
 
 set_paths() {
   CONF="$BASE/wg.conf"; SERVERS="$BASE/servers"; SETTINGS="$BASE/settings"; TRIAL="$BASE/trial-until"
   LOCK="$BASE/operation.lock"   # общая метка с мостом VPNALL, см. acquire_lock
   NETFILE="$BASE/net-off"   # какие сетевые службы выключили мы; на диске, чтобы пережить перезагрузку
+  PROXYFILE="$BASE/proxy-on"   # есть, пока в настройках сети может стоять наш прокси
   WG="$BASE/bin/wg"; WGGO="$BASE/bin/wireguard-go"
 }
 set_paths
@@ -306,6 +308,65 @@ decide() {
   esac
 }
 
+# ---------- прокси поверх VPN ----------
+# На прокси входит посредник внутри приложения VPNALL, а здесь только системная настройка, которая ведёт к нему программы.
+# Адреса и пароля прокси vpn-guard не знает. Правила pf прежние: что бы ни стояло в настройке, мимо VPN выхода нет.
+# on - программы идут к посреднику, off - прокси нет, other - настройка чужая. Код 1 - не узнать.
+proxy_state() {
+  T "$TMO" "$SCUTIL" --proxy </dev/null 2>/dev/null | awk -v port="$PROXY_PORT" '
+    /^<dictionary>/{ok=1} /^  [A-Za-z]+ : /{v[$1]=$3}
+    function ours(k) { return v[k "Enable"]=="1" && v[k "Proxy"]=="127.0.0.1" && v[k "Port"]==port }
+    END{ if(!ok) exit 1
+      pac=(v["ProxyAutoConfigEnable"]=="1" || v["ProxyAutoDiscoveryEnable"]=="1")
+      if(ours("HTTP") && ours("HTTPS") && !pac) print "on"
+      else if(pac || v["HTTPEnable"]=="1" || v["HTTPSEnable"]=="1" || v["SOCKSEnable"]=="1") print "other"
+      else print "off" }'
+}
+# proxy_ours ВИД СЛУЖБА: 0 - стоит наш посредник, 1 - нет, 2 - не узнать.
+proxy_ours() {
+  T "$NET_TMO" "$NETSETUP" "-get$1" "$2" </dev/null 2>/dev/null | awk -v port="$PROXY_PORT" '
+    $1=="Enabled:"{e=$2} $1=="Server:"{s=$2} $1=="Port:"{p=$2}
+    END{ if(e!="Yes" && e!="No") exit 2; exit !(e=="Yes" && s=="127.0.0.1" && p==port) }'
+}
+# Убирает только нашу настройку, чужую не трогает. Первая же неудача прерывает: повторит следующий вызов.
+proxy_off() {
+  local list st name kind
+  [ -f "$PROXYFILE" ] || return 0
+  list=$(net_services) || { log "ОШИБКА: прокси не убран, networksetup не отдал список служб"; return 1; }
+  while IFS=$'\t' read -r st name; do
+    for kind in webproxy securewebproxy; do
+      proxy_ours "$kind" "$name"
+      case $? in
+        0) run_for "$NET_TMO" "$NETSETUP" "-set${kind}state" "$name" off || return 1
+          proxy_ours "$kind" "$name"; [ $? = 1 ] || { log "ОШИБКА: прокси не убран у службы '$name'"; return 1; } ;;
+        1) ;;
+        *) log "ОШИБКА: не прочитать прокси службы '$name'"; return 1 ;;
+      esac
+    done
+  done <<X
+$list
+X
+  rm -f "$PROXYFILE"
+}
+proxy_on() {
+  local list st name kind n=0
+  list=$(net_services) || { WHY="networksetup не отдал список служб"; return 1; }
+  # Сначала метка, потом настройка: иначе после обрыва некому было бы её убрать.
+  : > "$PROXYFILE" || { WHY="не записать $PROXYFILE"; return 1; }
+  WHY="настройка сети не принята"
+  while IFS=$'\t' read -r st name; do
+    [ "$st" = on ] || continue
+    for kind in webproxy securewebproxy; do
+      run_for "$NET_TMO" "$NETSETUP" "-set$kind" "$name" 127.0.0.1 "$PROXY_PORT" || return 1
+    done
+  done <<X
+$list
+X
+  # macOS применяет настройку не мгновенно.
+  while [ "$n" -lt 20 ]; do [ "$(proxy_state)" != on ] || return 0; n=$((n+1)); sleep 0.25; done
+  WHY="macOS не применила прокси"; return 1
+}
+
 # ---------- запасной барьер без pf ----------
 # "on|off<TAB>имя" служб с настоящим устройством. Профили VPN без устройства не трогаем: сами они в сеть не выходят.
 net_services() {
@@ -543,6 +604,19 @@ tunnel_ok() {
   handshake_ok "$tun"
 }
 
+# Сообщения wireguard-go копятся в своём файле, а в журнал переходят отсюда: одинаковые - одной строкой.
+# «Failed to send data packets» не переходит: их сотни при каждом выключении сети, а причину журнал и так называет.
+wg_log() {
+  local line
+  [ -s "$RUN/wg.log" ] || return 0
+  while IFS= read -r line; do [ -z "$line" ] || log "wireguard-go: $line"; done <<X
+$(awk '/Failed to send data packets/{next}
+    { sub(/^[A-Z]+: \([^)]*\) [0-9\/]+ [0-9:]+ /,""); gsub(/[[:cntrl:]]/,""); if($0=="") next; if(!c[$0]++) l[++n]=$0 }
+    END{ for(i=1;i<=n && i<=20;i++) print l[i] (c[l[i]]>1?" (повторов: " c[l[i]] ")":""); if(n>20) print "и ещё разных сообщений: " n-20 }' "$RUN/wg.log")
+X
+  : > "$RUN/wg.log"
+}
+
 tunnel_down() {
   local pids pid i ep rc=0
   pids=$(wg_pids) || { log "ОШИБКА: не проверить, работает ли wireguard-go"; return 1; }
@@ -559,6 +633,7 @@ tunnel_down() {
     fi
     rc=0   # важен итог: процессов не осталось
   fi
+  wg_log
   rm -f "$RUN/tun.name" || rc=1
   if [ -f "$RUN/endpoint.route" ]; then
     read -r ep < "$RUN/endpoint.route"
@@ -577,7 +652,7 @@ tunnel_up() {
   local tun i out why
   WHY="туннель не создан"
   tunnel_down || return 1
-  WG_TUN_NAME_FILE="$RUN/tun.name" LOG_LEVEL=error "$WGGO" -f utun >> "$LOG" 2>&1 &
+  WG_TUN_NAME_FILE="$RUN/tun.name" LOG_LEVEL=error "$WGGO" -f utun >> "$RUN/wg.log" 2>&1 &
   disown
   for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$RUN/tun.name" ] && break; sleep 0.5; done
   tun=$(tun_name) || { WHY="wireguard-go не создал utun"; return 1; }
@@ -656,7 +731,7 @@ trial_expired() {
 }
 
 tick() {
-  local oldp oldg why
+  local oldp oldg why size
   decide
   # Конец пробы не снимает защиту: он закрывает сеть профилю mac, пока владелец не выберет on или off.
   if [ "$WANT" = tunnel ] && trial_expired; then WANT=closed; WHY="пробный срок вышел: on - оставить защиту, off - снять"; fi
@@ -673,7 +748,9 @@ tick() {
       # Режим записан раньше правил: если служба зависнет между ними, сторож закроет сеть быстро.
       set_mode open "обычный интернет для $OPEN_USER"
       if ! ensure_rules open || ! pf_works; then why=$WHY; go_closed "открытый режим не подтверждён: $why"; return 1; fi
-      FAILS=0; NEXT_TRY=0 ;;
+      FAILS=0; NEXT_TRY=0
+      # Посредник живёт в профиле с VPN: здесь он только оставил бы программы без сети.
+      proxy_off ;;
     tunnel)
       if [ -z "$EP_IP" ]; then go_closed "конфиг WireGuard не годится"; return; fi
       if [ "$MODE" = tunnel ]; then
@@ -681,6 +758,8 @@ tick() {
         if ! detect_phys; then tunnel_failed "$WHY"; return 1; fi
         if [ "$PHYS/$GW" != "$oldp/$oldg" ]; then FAILS=0; tunnel_failed "сеть сменилась"; NEXT_TRY=0; return 1; fi
         if ! tunnel_ok; then tunnel_failed "$WHY"; return 1; fi
+        # Туннель может работать неделями: файл сообщений не должен расти без конца.
+        if [ -s "$RUN/wg.log" ] && size=$(T "$TMO" "$STAT" -f %z "$RUN/wg.log") && [ "$size" -ge "$LOG_MAX" ]; then wg_log; fi
         ensure_rules tunnel "$PHYS" "$(tun_name)" && pf_works || { tunnel_failed "$WHY"; return 1; }
         set_mode tunnel "VPN через $(tun_name)"
         return 0
@@ -851,8 +930,9 @@ cleanup_all() {
     if pf_enabled; then run "$PFCTL" -X "$token" || rc=1; fi
     rm -f "$RUN/pf.token" || rc=1
   fi
-  rm -f "$RUN"/rules*.conf "$RUN"/rules*.snapshot "$RUN"/verified* "$RUN/latch" "$RUN/state" || rc=1
+  rm -f "$RUN"/rules*.conf "$RUN"/rules*.snapshot "$RUN"/verified* "$RUN/latch" "$RUN/state" "$RUN/wg.log" || rc=1
   net_on || { log "ОШИБКА: включи службы сам: Системные настройки > Сеть, список в $NETFILE"; rc=1; }
+  proxy_off || { log "ОШИБКА: убери прокси сам: Системные настройки > Сеть > Подробнее > Прокси"; rc=1; }
   return "$rc"
 }
 
@@ -906,6 +986,13 @@ status_report() {
   load_settings "$SETTINGS" && load_conf "$CONF" || rc=1
   now_on=$(server_name "$CONF") && echo "Сервер VPN: $now_on"
   others=$(server_list | grep -vxF -- "${now_on:--}" | tr '\n' ' ') && echo "Можно выбрать: ${others% }"
+  STATUS_CHECK="прокси"
+  case "$(proxy_state)" in
+    on) echo "Прокси: включён" ;;
+    off) echo "Прокси: выключен" ;;
+    other) echo "Прокси: в macOS стоит другой" ;;
+    *) echo "Прокси: не проверить" ;;
+  esac
   STATUS_CHECK="остатки процессов $GUARD_USER"
   session_state
   STATUS_CHECK="текущий пользователь"
@@ -1160,6 +1247,31 @@ remove_server() {
   echo "Удалён сервер $1"
 }
 
+# Работает ли сейчас VPN, по словам службы.
+in_tunnel() { service_loaded "$LABEL" && [ "$(awk -F= '$1=="mode"{print $2}' "$RUN/state" 2>/dev/null)" = tunnel ]; }
+proxy_command() {
+  need_root
+  acquire_lock
+  if [ "$1" = off ]; then
+    proxy_off || die "прокси убран не полностью, см. сообщения выше. Повтори proxy-off"
+    echo "Прокси выключен"; return 0
+  fi
+  in_tunnel || die "прокси включается только поверх работающего VPN. Ничего не изменено"
+  case "$(proxy_state)" in
+    on|off) ;;
+    other) die "в настройках сети уже стоит другой прокси, сначала выключи его. Ничего не изменено" ;;
+    *) die "не прочитать нынешние настройки прокси, ничего не изменено" ;;
+  esac
+  if ! proxy_on; then
+    local why=$WHY
+    proxy_off || die "прокси не включён: $why. Настройка убрана не полностью, повтори proxy-off"
+    die "прокси не включён: $why. Настройка возвращена"
+  fi
+  # Профиль мог смениться, пока менялась настройка. Служба тоже уберёт её, но не сразу скажет об этом.
+  in_tunnel || { proxy_off; die "VPN отключился, прокси убран"; }
+  echo "Прокси включён"
+}
+
 usage() {
   cat <<'U'
 vpn-guard.sh status          состояние, остатки процессов mac (sudo)
@@ -1169,11 +1281,12 @@ vpn-guard.sh add-server ФАЙЛ...  добавить файлы WireGuard в с
 vpn-guard.sh use ИМЯ         выбрать сервер из списка, защита не снимается (sudo)
 vpn-guard.sh remove-server ИМЯ   убрать сервер из списка (sudo)
 vpn-guard.sh set-conf ФАЙЛ   заменить конфиг WireGuard (sudo)
+vpn-guard.sh proxy-on | proxy-off  направить программы в прокси приложения VPNALL | вернуть как было (sudo)
 U
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  case "${1:-}" in status|test|off|on|set-conf|add-server|use|remove-server) CMD=".$1.$$"; trap 'rm -f "$RUN/pf$CMD.err" "$TIMEOUT_FILE" "$TEST_FILE"' EXIT ;; esac
+  case "${1:-}" in status|test|off|on|set-conf|add-server|use|remove-server|proxy-on|proxy-off) CMD=".$1.$$"; trap 'rm -f "$RUN/pf$CMD.err" "$TIMEOUT_FILE" "$TEST_FILE"' EXIT ;; esac
   case "${1:-}" in
     daemon) need_root; daemon ;;
     watchdog) need_root; watchdog ;;
@@ -1185,6 +1298,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     add-server) shift; add_servers "$@" ;;
     use) use_server "${2:-}" ;;
     remove-server) remove_server "${2:-}" ;;
+    proxy-on|proxy-off) proxy_command "${1#proxy-}" ;;
     *) usage; exit 2 ;;
   esac
 fi

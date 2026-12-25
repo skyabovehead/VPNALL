@@ -34,6 +34,7 @@ public final class GuardModel: ObservableObject {
     private let clock: () -> TimeInterval
     private var nextRefresh: TimeInterval = 0
     private var refreshing = false
+    private var isChangingProxy = false
     /// Растёт при каждом действии и смене источника. Ответ, запрошенный раньше, отбрасывается.
     private var generation = 0
 
@@ -60,7 +61,7 @@ public final class GuardModel: ObservableObject {
     }
 
     public func refresh() async {
-        guard ui.running == nil, !refreshing else { return }
+        guard ui.running == nil, !refreshing, !isChangingProxy else { return }
         refreshing = true
         defer { refreshing = false }
         ui.installation = installation().state
@@ -93,6 +94,21 @@ public final class GuardModel: ObservableObject {
         // Опрос, начатый до действия, может ещё висеть: его ответ уже отброшен, а новый нужен сразу.
         nextRefresh = 0
         await refresh()
+    }
+
+    /// proxyOn и proxyOff. Без вопроса и без смены главного состояния: защиту они не меняют.
+    public func proxy(_ command: GuardCommand) async -> GuardError? {
+        guard ui.source == .live, ui.running == nil, !isChangingProxy else { return .rejected(.busy) }
+        // Опрос в это время получил бы от моста «занято» и показал бы ошибку на пустом месте.
+        isChangingProxy = true
+        generation += 1
+        let result = await request(command)
+        generation += 1
+        isChangingProxy = false
+        nextRefresh = 0
+        await refresh()
+        if case .failure(let error) = result { return error }
+        return nil
     }
 
     public func ask(_ command: GuardCommand, server: ServerName? = nil) { ui.ask(command, server: server) }

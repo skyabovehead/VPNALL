@@ -47,6 +47,7 @@ public actor DemoGuardService: GuardService {
         case .off:
             select(.off)
             output = "ДЕМО: защита выключена"
+        case .proxyOn, .proxyOff: throw GuardError.rejected(.badRequest)
         case .use:
             guard let chosen, servers.contains(chosen) else { throw GuardError.rejected(.badRequest) }
             server = chosen

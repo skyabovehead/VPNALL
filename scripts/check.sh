@@ -38,7 +38,8 @@ t "процессы запускает только ProcessGroup.swift" only_in 
 t "мост не зависит от AppKit и SwiftUI" absent 'import (AppKit|SwiftUI|GuardUI)' Sources/BridgeCore Sources/vpnall-bridge Sources/GuardCore
 # Пауза через off открывала бы сеть всем профилям. Вернётся, когда её научится делать сам vpn-guard.sh.
 t "паузы нет в протоколе и мосте" absent '[Pp]ause' Sources/GuardCore Sources/BridgeCore Sources/vpnall-bridge
-t "нет ключей WireGuard" absent '(^|[^A-Za-z0-9+/])[A-Za-z0-9+/]{43}=' README.md docs/architecture.md Sources Tests Support scripts bridge vpn-guard
+t "порт посредника один и тот же" [ "$(sed -n 's/^PROXY_PORT=\([0-9]*\).*/\1/p' "$GUARD")" = "$(sed -n 's/.*static let port: UInt16 = \([0-9]*\)$/\1/p' Sources/ProxyRelay/ProxyRelay.swift)" ]
+t "нет ключей WireGuard" absent '(^|[^A-Za-z0-9+/])[A-Za-z0-9+/]{43}=' README.md README.en.md docs/architecture.md Sources Tests Support scripts bridge vpn-guard
 
 if [ -r "$GUARD" ]; then
   mkdir "$TMP/fixtures"

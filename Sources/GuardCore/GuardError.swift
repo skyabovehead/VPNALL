@@ -43,6 +43,8 @@ public enum GuardError: Error, Equatable, Sendable {
             case .on: "Включить защиту не удалось"
             case .off: "Выключить защиту полностью не удалось"
             case .use: "Сменить сервер не удалось"
+            case .proxyOn: "Включить прокси не удалось"
+            case .proxyOff: "Выключить прокси не удалось"
             default: "Команда не выполнена"
             }
         case .io(let text): "Ошибка связи с мостом: \(text)"

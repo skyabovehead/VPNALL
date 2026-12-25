@@ -43,6 +43,8 @@ esac
 case "$A" in
   on|off) echo "begin $A" >> "$D/log"; echo partial > "$D/state"; sleep 0.05; finish "$A"; echo "Готово: $A" ;;
   use) echo "begin use" >> "$D/log"; echo "$2" > "$D/server"; echo "end use" >> "$D/log" ;;
+  proxy-on) echo включён > "$D/proxy" ;;
+  proxy-off) echo выключен > "$D/proxy" ;;
   status|test)
     read -r state < "$D/state"
     main="Служба local.vpn-guard: загружена"; watch="Служба local.vpn-guard-watchdog: загружена"; rc=0
@@ -54,6 +56,7 @@ case "$A" in
       echo "Файрвол: включён, правила совпадают"; echo "Запрет проверен пробным пакетом 0 с назад"
     fi
     [ ! -f "$D/server" ] || echo "Сервер VPN: $(cat "$D/server")"
+    [ ! -f "$D/proxy" ] || echo "Прокси: $(cat "$D/proxy")"
     exit "$rc" ;;
   *) exit 2 ;;
 esac

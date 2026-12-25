@@ -5,11 +5,13 @@ import SwiftUI
 /// Панель под значком в строке меню. Сверху вниз: что сейчас, через какую страну, что требует внимания, что можно сделать.
 public struct ControlPanel: View {
     @ObservedObject private var model: GuardModel
+    @ObservedObject private var proxy: ProxyModel
     private let openDetails: () -> Void
     private let quit: () -> Void
 
-    public init(model: GuardModel, openDetails: @escaping () -> Void, quit: @escaping () -> Void) {
+    public init(model: GuardModel, proxy: ProxyModel, openDetails: @escaping () -> Void, quit: @escaping () -> Void) {
         self.model = model
+        self.proxy = proxy
         self.openDetails = openDetails
         self.quit = quit
     }
@@ -23,8 +25,11 @@ public struct ControlPanel: View {
             if let error = ui.actionError { ErrorView(error: error, dismiss: model.dismissError) }
             if let command = ui.confirming {
                 ConfirmationView(ui: ui, command: command, cancel: model.cancel) { Task { await model.perform(command) } }
+            } else if proxy.isEditing, proxy.isAvailable {
+                ProxyForm(proxy: proxy)
             } else {
                 ServerCard(ui: ui) { model.ask(.use, server: $0) }
+                if proxy.isAvailable, ui.status != nil || proxy.saved != nil { ProxyCard(proxy: proxy) }
                 NotesView(ui: ui)
                 actions
             }

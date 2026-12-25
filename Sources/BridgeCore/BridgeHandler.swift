@@ -16,9 +16,18 @@ public final class BridgeHandler: Sendable {
         /// Сколько ждать подтверждения. Службе после on нужно время, чтобы проверить запрет.
         var confirmOn: TimeInterval = 45
         var confirmOff: TimeInterval = 15
+        var confirmProxy: TimeInterval = 15
         var pollInterval: TimeInterval = 0.5
         /// Промежуток между двумя подтверждениями on: служба, которую ещё выгружают, поначалу выглядит живой.
         var confirmGap: TimeInterval = 3
+
+        func confirm(_ command: GuardCommand) -> TimeInterval {
+            switch command {
+            case .off: confirmOff
+            case .proxyOn, .proxyOff: confirmProxy
+            default: confirmOn
+            }
+        }
 
         func worstCase(_ command: GuardCommand) -> TimeInterval {
             // Последняя проверка подтверждения укладывается в окно, но её ещё нужно завершить.
@@ -29,6 +38,7 @@ public final class BridgeHandler: Sendable {
             case .journal: 1
             case .on: ScriptAction.on.worstCase + confirmOn + overrun
             case .use: ScriptAction.use.worstCase + confirmOn + overrun
+            case .proxyOn, .proxyOff: ScriptAction.proxyOn.worstCase + confirmProxy + overrun
             case .off: authorization + ScriptAction.off.worstCase + confirmOff + overrun
             }
         }
@@ -66,6 +76,8 @@ public final class BridgeHandler: Sendable {
             case .journal: return BridgeResponse(command: .journal, output: try script.journal())
             case .on: return respond(.on, try change(.on, .on, cancellation))
             case .use: return respond(.use, try change(.use, .use, server: request.server, cancellation))
+            case .proxyOn: return respond(.proxyOn, try change(.proxyOn, .proxyOn, cancellation))
+            case .proxyOff: return respond(.proxyOff, try change(.proxyOff, .proxyOff, cancellation))
             case .off:
                 let agreed = try authorize(request, cancellation)
                 return respond(.off, try change(.off, .off, cancellation, expected: .some(agreed)))
@@ -128,7 +140,7 @@ public final class BridgeHandler: Sendable {
     }
 
     private func confirm(_ command: GuardCommand, _ server: ServerName?, since started: TimeInterval, _ cancellation: Cancellation) throws {
-        let deadline = clock.uptime() + (command == .off ? timing.confirmOff : timing.confirmOn)
+        let deadline = clock.uptime() + timing.confirm(command)
         var firstAt: TimeInterval?
         while true {
             if cancellation.isCancelled() { throw BridgeError(.cancelled) }
@@ -138,7 +150,8 @@ public final class BridgeHandler: Sendable {
             if let result = try? script.run(.status, server: nil, limit: left, cancellation: cancellation, expected: nil),
                GuardStatus(parsing: result.output, exitCode: result.exitCode)
                    .confirms(command, server: server, elapsed: clock.elapsed() - started) {
-                if command == .off { return }
+                // Второе подтверждение нужно там, где служба перезапускалась.
+                if command != .on, command != .use { return }
                 if let firstAt, clock.uptime() - firstAt >= timing.confirmGap { return }
                 firstAt = firstAt ?? clock.uptime()
             } else {

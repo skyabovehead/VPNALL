@@ -36,9 +36,10 @@ rules_intact() { :; }
 detect_phys() { :; }
 tunnel_ok() { [ "$TUN" = 1 ] || { WHY="сервер VPN молчит 200 с"; return 1; }; }
 tun_name() { echo utun9; }
+proxy_state() { echo "$PX"; }
 
 reset() {
-  MAIN_UP=1; WATCH_UP=1; AUTO=0; SETTINGS_OK=1; SCREEN=mac; SESS=present; FUS=0; PF=1; TUN=1
+  MAIN_UP=1; WATCH_UP=1; AUTO=0; SETTINGS_OK=1; SCREEN=mac; SESS=present; FUS=0; PF=1; TUN=1; PX=off
   rm -f "$RUN"/* "$BASE"/*
   verified 1
 }
@@ -62,5 +63,5 @@ reset; state closed 'запуск' 500; save stale
 reset; state closed 'запуск'; PF=0; save firewall-off
 reset; state tunnel 'VPN через utun9'; echo $(( $(now) + 600 )) > "$TRIAL"; save trial
 reset; state tunnel 'VPN через utun9'; printf '[Peer]\n# US-MA#301\n' > "$CONF"; mkdir "$SERVERS"
-for name in JP-FREE-5 NL-FREE-12 US-MA-301; do : > "$SERVERS/$name.conf"; done; save servers; rm -r "$SERVERS"
+PX=on; for name in JP-FREE-5 NL-FREE-12 US-MA-301; do : > "$SERVERS/$name.conf"; done; save servers; rm -r "$SERVERS"
 reset; SETTINGS_OK=0; SESS=unknown; state closed 'настройки не прочитаны'; save bad-settings
