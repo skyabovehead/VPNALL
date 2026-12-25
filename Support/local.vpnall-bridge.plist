@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Шаблон. Ставит bridge/install.sh. -->
+<plist version="1.0"><dict>
+<key>Label</key><string>local.vpnall-bridge</string>
+<key>ProgramArguments</key><array>
+<string>/Library/PrivilegedHelperTools/local.vpnall-bridge</string>
+</array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>2</integer>
+<key>AbandonProcessGroup</key><true/>
+<key>ExitTimeOut</key><integer>20</integer>
+<key>ProcessType</key><string>Interactive</string>
+<key>Umask</key><integer>63</integer>
+<key>StandardErrorPath</key><string>/var/log/vpnall-bridge.launchd.log</string>
+</dict></plist>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Право macOS на off: пароль администратора каждый раз, без запоминания. Ставит bridge/install.sh. -->
+<plist version="1.0"><dict>
+<key>class</key><string>user</string>
+<key>group</key><string>admin</string>
+<key>authenticate-user</key><true/>
+<key>allow-root</key><false/>
+<key>session-owner</key><false/>
+<key>shared</key><false/>
+<key>timeout</key><integer>0</integer>
+<key>comment</key><string>VPNALL: выключить защиту vpn-guard</string>
+</dict></plist>

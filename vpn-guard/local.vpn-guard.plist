@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>local.vpn-guard</string>
+<key>ProgramArguments</key><array>
+<string>/bin/bash</string>
+<string>/Library/Application Support/vpn-guard/vpn-guard.sh</string>
+<string>daemon</string>
+</array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>2</integer>
+<key>ExitTimeOut</key><integer>30</integer>
+<key>ProcessType</key><string>Interactive</string>
+<key>Umask</key><integer>63</integer>
+<key>StandardErrorPath</key><string>/var/log/vpn-guard.launchd.log</string>
+</dict></plist>
