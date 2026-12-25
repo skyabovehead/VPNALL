@@ -134,7 +134,8 @@ steady_output() {
 }
 
 # ---------- настройки ----------
-valid_user() { printf '%s' "$1" | grep -Eq '^[A-Za-z_][A-Za-z0-9._-]*$'; }
+# Не grep: он проверяет каждую строку отдельно и пропустил бы имя с переносом.
+valid_user() { [[ $1 =~ ^[A-Za-z_][A-Za-z0-9._-]*$ ]]; }
 
 load_settings() {
   local k v
@@ -262,11 +263,12 @@ fus_off() {
 }
 
 # "pid имя" всех процессов, у которых реальный или действующий владелец - GUARD_USER.
+# Имя выбирает сама программа: управляющие символы в нём подделали бы строку status или команду терминалу root.
 guard_procs() {
   local list
   list=$(T "$TMO" "$PS" -axo ruid=,uid=,pid=,comm=) && [ -n "$list" ] || return 1
   printf '%s\n' "$list" | awk -v u="$GUARD_UID" '$1==u || $2==u {
-    p=$3; sub(/^ *[0-9-]+ +[0-9-]+ +[0-9]+ +/,""); n=split($0,a,"/"); print p, a[n] }'
+    p=$3; sub(/^ *[0-9-]+ +[0-9-]+ +[0-9]+ +/,""); n=split($0,a,"/"); gsub(/[^ -~]+/,"?",a[n]); print p, a[n] }'
 }
 
 # SESSION: present | absent | unknown. absent - только когда все проверки это подтвердили.

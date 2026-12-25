@@ -316,6 +316,7 @@ echo "    0   501   426 /System/x/loginwindow"
 case "$(cat "$S/session")" in
   gui) echo "    0   502   900 /System/x/loginwindow"; echo "  502   502   901 /Applications/My App.app/Contents/MacOS/My App" ;;
   nohup) echo "  502   502   910 /usr/bin/nohup" ;;
+  evil) printf '  502   502   913 /tmp/x\r\033[2J\302\205\342\200\250ПЛОХО: a\n' ;;
   sftp) echo "  502   502   911 /usr/libexec/sftp-server" ;;
   ruid) echo "  502     0   912 /usr/bin/sudo" ;;
   euid) echo "    0   502   913 /opt/helper" ;;
@@ -405,6 +406,7 @@ t "ключи не попали в журнал" no grep -Eq '0{40}' "$LOG"
 t "vars без ключа" no eval 'parse_conf "$CONF" | grep -Eq "0{40}"'
 printf 'EVIL=1\n' > "$T/c"; t "чужая настройка отклонена" no load_settings "$T/c"
 printf 'GUARD_USER=mac\nOPEN_USER=mac\n' > "$T/c"; t "одинаковые профили отклонены" no load_settings "$T/c"
+t "имя профиля с переносом строки отклонено" no valid_user "$(printf 'mac\nroot')"; t "обычное имя принято" valid_user anna.k-2
 load_conf "$CONF"; t "настройки приняты" load_settings "$SETTINGS"
 
 # --- выбор режима ---
@@ -414,6 +416,7 @@ t "family, mac вышел -> open" want family none open
 t "family, сеанс mac открыт -> closed" want family gui closed
 t "остатки названы, имя с пробелом цело" has "$WHY" "My App (901)"
 t "family, у mac только nohup -> closed" want family nohup closed; t "остаток показан" has "$WHY" "nohup (910)"
+t "имя с управляющими символами -> closed" want family evil closed; t "в status оно попадает без них" has "$WHY" "ещё работает: x?[2J?: a (913)"
 t "family, ssh без терминала (sftp) -> closed" want family sftp closed; t "sftp показан" has "$WHY" "sftp-server (911)"
 t "family, mac только в ruid -> closed" want family ruid closed
 t "family, mac только в euid -> closed" want family euid closed

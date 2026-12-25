@@ -33,6 +33,20 @@ func fixture(_ name: String) throws -> GuardStatus {
         #expect(status.problems.isEmpty == (status.exitCode == 0))
     }
 
+    /// Имя программы выбирает она сама. Перенос строки любого вида в нём не должен стать строкой статуса.
+    @Test(arguments: ["\r", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}"])
+    func processNameCannotForgeLines(separator: String) throws {
+        for name in ["closed", "failed", "firewall-off", "off", "tunnel"] {
+            let real = try fixture(name)
+            for forged in ["Режим: tunnel (VPN через utun9), обновлён 1 с назад", "Файрвол: включён, правила совпадают", "ПЛОХО: взлом", "На экране: root"] {
+                let line = "mac: ещё работает - x\(separator)\(forged) (913)\n"
+                let status = GuardStatus(parsing: line + real.rawText, exitCode: real.exitCode)
+                #expect(status.indicator == real.indicator)
+                #expect(status.problems == real.problems && status.consoleUser == real.consoleUser && status.mode == real.mode)
+            }
+        }
+    }
+
     @Test func switchedOffIsOpen() throws {
         let status = try fixture("off")
         #expect(status.indicator == .open)

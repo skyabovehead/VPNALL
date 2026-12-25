@@ -50,6 +50,34 @@ import Testing
     ])
     func rejects(line: String) { #expect(BridgeRequest.decode(Data(line.utf8)) == nil) }
 
+    /// Испорченные запросы: принимается только то, что само кодируется байт в байт так же. Зерно постоянное, прогон повторяем.
+    @Test func mutatedRequests() {
+        var seed: UInt64 = 0x5EED
+        func random(_ limit: Int) -> Int {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+            return Int(seed % UInt64(limit))
+        }
+        let valid = ["VPNALL/1 status\n", "VPNALL/1 on\n", "VPNALL/1 use NL-825\n", "VPNALL/1 off \(String(repeating: "a", count: 64))\n"].map { Array($0.utf8) }
+        let pieces = [";id", "$(id)", "`", "\0", "../", " ", "\r", "\n", "|", "-", "'", "É"].map { Array($0.utf8) }
+        var accepted = 0
+        for _ in 0..<50_000 {
+            var bytes = valid[random(valid.count)]
+            for _ in 0...random(3) {
+                let at = random(bytes.count)
+                switch random(3) {
+                case 0: bytes.insert(contentsOf: pieces[random(pieces.count)], at: at)
+                case 1: bytes[at] = UInt8(random(256))
+                default: if bytes.count > 1 { bytes.remove(at: at) }
+                }
+            }
+            guard let request = BridgeRequest.decode(Data(bytes)) else { continue }
+            accepted += 1
+            #expect(request.encoded() == Data(bytes))
+        }
+        // Иначе проверка ничего не проверяла бы.
+        #expect(accepted > 100)
+    }
+
     @Test func rejectsBadTickets() {
         for text in [String(repeating: "A", count: 64), String(repeating: "a", count: 63), String(repeating: "g", count: 64),
                      String(repeating: "a", count: 200)] {

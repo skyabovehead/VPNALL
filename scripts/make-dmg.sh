@@ -39,6 +39,7 @@ cp Support/{local.vpnall-bridge.plist,local.vpnall.weaken-protection.plist} "$SA
 cp "$TMP/vpnall-bridge" "$SAFE/vpnall-bridge"
 codesign --force --sign - "$SAFE/vpnall-bridge"
 cp Support/dmg-readme.txt "$ROOT/Прочти.txt"
+cp LICENSE "$ROOT/Лицензия.txt"
 xattr -cr "$ROOT"
 mkdir -p build
 rm -f "$DMG"

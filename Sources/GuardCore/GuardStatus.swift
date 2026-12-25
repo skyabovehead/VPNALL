@@ -44,8 +44,10 @@ public struct GuardStatus: Equatable, Sendable {
     public init(parsing text: String, exitCode: Int32) {
         rawText = text
         self.exitCode = exitCode
-        for line in text.split(whereSeparator: \.isNewline) {
-            parse(line.trimmingCharacters(in: .whitespaces))
+        // Строки разделяет только \n, как в самом скрипте. isNewline делит ещё и по \r или U+2028,
+        // а они могут прийти в имени чужой программы и подделать строку.
+        for line in text.unicodeScalars.split(separator: "\n") {
+            parse(String(line).trimmingCharacters(in: .whitespaces))
         }
     }
 
