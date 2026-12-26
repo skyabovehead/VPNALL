@@ -8,7 +8,7 @@ final class FakeProxy: Sendable {
     struct Seen { var sites: [String] = [], heads: [String] = [], logins: [String] = [] }
 
     let port: UInt16
-    private let fd: Int32
+    private let isOver = OSAllocatedUnfairLock(initialState: false), closed = DispatchSemaphore(value: 0)
     private let seen = OSAllocatedUnfairLock(initialState: Seen())
     var sites: [String] { seen.withLock { $0.sites } }
     var heads: [String] { seen.withLock { $0.heads } }
@@ -22,17 +22,43 @@ final class FakeProxy: Sendable {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) == 0 && listen(fd, 128) == 0 && getsockname(fd, $0, &size) == 0 }
         }
         guard bound else { throw POSIXError(.EADDRINUSE) }
-        (self.fd, port) = (fd, UInt16(bigEndian: address.sin_port))
-        let seen = seen
+        port = UInt16(bigEndian: address.sin_port)
+        let (seen, isOver, closed) = (seen, isOver, closed)
         Thread.detachNewThread {
-            while true {
+            // Закрывает сокет тот же поток, что и принимает: иначе он мог бы принять соединение соседней проверки, получившей тот же номер.
+            defer { close(fd); closed.signal() }
+            while !isOver.withLock({ $0 }) {
+                var waiting = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                guard poll(&waiting, 1, 20) > 0 else { continue }
                 let client = accept(fd, nil, nil)
                 guard client >= 0 else { return }
                 Thread.detachNewThread { Self.serve(Wire(client), kind, login, seen) }
             }
         }
     }
-    deinit { shutdown(fd, SHUT_RDWR); close(fd) }
+    /// Возвращается, когда порт уже свободен: проверкам нужен по-настоящему мёртвый прокси.
+    deinit { isOver.withLock { $0 = true }; closed.wait() }
+
+    /// Сайт, который хочет продолжать: сперва «100 Continue», потом возвращает тело. Лишнее после тела записывает как ещё один заголовок.
+    private static func keep(_ wire: Wire, _ seen: OSAllocatedUnfairLock<Seen>) {
+        wire.send("HTTP/1.1 100 Continue\r\n\r\n")
+        let body = wire.exactly(4) ?? [], extra = wire.leftover
+        if !extra.isEmpty { seen.withLock { $0.heads.append(String(decoding: extra, as: UTF8.self)) } }
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n" + String(decoding: body, as: UTF8.self))
+    }
+
+    /// Сайт с WebSocket: соглашается и дальше возвращает всё, что получил.
+    private static func webSocket(_ wire: Wire) {
+        wire.send("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        wire.echo()
+    }
+
+    /// Сайт без WebSocket: обычный ответ, а закрывать соединение оставляет программе.
+    private static func noSocket(_ wire: Wire, _ seen: OSAllocatedUnfairLock<Seen>) {
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n")
+        let extra = wire.toEnd()
+        if !extra.isEmpty { seen.withLock { $0.heads.append(String(decoding: extra, as: UTF8.self)) } }
+    }
 
     private static func serve(_ wire: Wire, _ kind: Kind, _ login: String?, _ seen: OSAllocatedUnfairLock<Seen>) {
         defer { wire.close() }
@@ -49,6 +75,9 @@ final class FakeProxy: Sendable {
             guard !first[1].contains("blocked.test") else { return wire.send("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n") }
             if first[1].contains("dead.test") { _ = wire.toEnd(); return }
             guard !first[1].contains("closed.test") else { return }
+            if first[1].contains("keep.test") { return keep(wire, seen) }
+            if first[1].contains("ws.test") { return webSocket(wire) }
+            if first[1].contains("nows.example") { return noSocket(wire, seen) }
             if first[0] == "CONNECT" { wire.send("HTTP/1.1 200 OK\r\nX-Proxy: 1\r\n\r\n"); wire.echo() }
             else { wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") }
         case .socks5:
@@ -78,7 +107,7 @@ final class FakeProxy: Sendable {
             guard host != "closed.test" else { return }
             // Адрес в ответе именем: редкий, но законный вид.
             wire.send([5, 0, 0, 3, 4] + Array("exit".utf8) + [1, 2])
-            if port == [0, 80] { let head = wire.head() ?? ""; seen.withLock { $0.heads.append(head) }; wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") }
+            if port == [0, 80] { let head = wire.head() ?? ""; seen.withLock { $0.heads.append(head) }; if host == "keep.test" { return keep(wire, seen) }; if host == "ws.test" { return webSocket(wire) }; if host == "nows.example" { return noSocket(wire, seen) }; wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") }
             else { wire.echo() }
         }
     }
@@ -109,6 +138,7 @@ final class Wire {
         self.init(fd)
     }
     func close() { Darwin.close(fd) }
+    var leftover: [UInt8] { rest }
     func finish() { shutdown(fd, SHUT_WR) }
 
     func send(_ text: String) { send(Array(text.utf8)) }

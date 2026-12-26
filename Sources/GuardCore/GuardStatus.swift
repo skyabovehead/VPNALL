@@ -27,12 +27,29 @@ public struct GuardStatus: Equatable, Sendable {
     public private(set) var consoleUser: String?
     public private(set) var guardedUser: String?
     public private(set) var guardedSession: String?
+    /// Второй профиль, с обычным интернетом. Пустая строка: не задан. nil: прежний vpn-guard об этом не говорит.
+    public private(set) var secondUser: String?
+    /// nil у старой защиты и при неполном или противоречивом ответе.
+    public var profileMode: ProfileMode? {
+        guard !contradictory, hasGuardedUserLine, let guardedUser, let secondUser, guardedUser != secondUser else { return nil }
+        switch (profileKind, secondUser.isEmpty) {
+        case ("one", true): return .one
+        case ("second", false): return .second(secondUser)
+        case ("all", true): return .all
+        default: return nil
+        }
+    }
+    private var profileKind: String?
+    private var hasGuardedUserLine = false
+    private var switchingOff = false
     public private(set) var firewallVerified = false
     public private(set) var probe: String?
     public private(set) var vpnInterface: String?
     /// Выбранный сервер и остальные из списка root. nil и пусто, если vpn-guard старый или в файле Proton нет имени.
     public private(set) var server: ServerName?
     public private(set) var otherServers: [ServerName] = []
+    /// Для нынешнего сервера добавлен новый файл, но VPN ещё работает со старым.
+    public private(set) var hasNewFile = false
     /// Куда ведёт системная настройка прокси. nil, если vpn-guard старый или не смог узнать.
     public enum Proxy: String, Sendable {
         case on = "включён", off = "выключен", other = "в macOS стоит другой"
@@ -61,8 +78,35 @@ public struct GuardStatus: Equatable, Sendable {
 
     /// Обе службы выгружены и ничего не держит сеть закрытой.
     public var switchedOff: Bool {
-        mainLoaded == false && watchdogLoaded == false && mode == nil && disabledServices.isEmpty && !contradictory
+        mainLoaded == false && watchdogLoaded == false && mode == nil && disabledServices.isEmpty && !blockRemains && !contradictory
     }
+
+    /// off оборвался: служб уже нет, а запрет файрвола остался, и сайты могут не открываться.
+    public var blockRemains: Bool { mainLoaded == false && watchdogLoaded == false && problems.contains(where: Self.blockProblems.contains) }
+    /// Не узнать, снят ли запрет, - то же самое: обещать обычный интернет нельзя.
+    static let blockProblems = ["запрет ещё стоит, повтори off", "не проверить, снят ли запрет, повтори off"]
+    static let profilesProblem = "настройка профилей не завершена, повтори profiles"
+    /// У выключенной защиты status возвращает ненулевой код и эти три штатные строки «ПЛОХО».
+    static let offProblems = ["служба local.vpn-guard НЕ загружена", "служба local.vpn-guard-watchdog НЕ загружена", "режим неизвестен, основная служба не работает"]
+    /// Проблемы, о которых не говорит сам заголовок состояния.
+    public var otherProblems: [String] {
+        let known = [Self.profilesProblem] + (switchedOff || blockRemains ? Self.offProblems + Self.blockProblems : [])
+        return problems.filter { !known.contains($0) }
+    }
+
+    /// Пока оно включено, во втором профиле сети нет.
+    public var fastSwitching: Bool { warnings.contains { $0.hasPrefix("быстрое переключение включено") } }
+
+    /// В уже открытых сеансах настройка быстрого переключения может ещё не действовать.
+    public var profileRestartRequired: Bool {
+        warnings.contains("перезагрузи Mac, чтобы выключить быстрое переключение во всех сеансах")
+    }
+
+    /// Прошлая смена варианта оборвалась: сеть закрыта, пока её не повторят.
+    public var profilesUnfinished: Bool { problems.contains(Self.profilesProblem) }
+
+    /// Второй профиль выбран, но в macOS его больше нет.
+    public var secondUserMissing: Bool { warnings.contains { $0.hasPrefix("профиля ") && $0.contains(" нет в macOS, ") } }
 
     /// off не довёл дело до конца: службы выгружены, но перезагрузка их вернёт.
     public var returnsAfterReboot: Bool { warnings.contains { $0.hasPrefix("автозапуск службы ") } }
@@ -81,9 +125,9 @@ public struct GuardStatus: Equatable, Sendable {
         }
     }
 
-    /// Доказывает ли этот статус, что on, off или use достигли цели. `elapsed` - сколько секунд прошло с начала команды:
+    /// Доказывает ли этот статус, что команда достигла цели. `elapsed` - сколько секунд прошло с начала команды:
     /// режим, записанный раньше, мог остаться от прежней службы.
-    public func confirms(_ command: GuardCommand, server chosen: ServerName? = nil, elapsed: TimeInterval) -> Bool {
+    public func confirms(_ command: GuardCommand, server chosen: ServerName? = nil, profileMode requested: ProfileMode? = nil, elapsed: TimeInterval) -> Bool {
         switch command {
         case .off: return switchedOff && !returnsAfterReboot
         case .on:
@@ -94,7 +138,17 @@ public struct GuardStatus: Equatable, Sendable {
             return chosen != nil && server == chosen && (switchedOff || confirms(.on, elapsed: elapsed))
         case .proxyOn: return proxy == .on
         case .proxyOff: return proxy == .off || proxy == .other
-        case .status, .journal, .diagnostics: return false
+        case .profiles:
+            guard let requested, requested.isValid, profileMode == requested else { return false }
+            if case .second = requested {
+                guard switchingOff, !fastSwitching else { return false }
+            } else if mode == .open { return false }
+            if requested == .all, !confirms(.proxyOff, elapsed: elapsed) { return false }
+            if switchedOff {
+                return !returnsAfterReboot && exitCode == 1 && problems == Self.offProblems
+            }
+            return (modeAge ?? -1) >= 0 && confirms(.on, elapsed: elapsed)
+        case .status, .journal, .diagnostics, .addServer, .removeServer: return false
         }
     }
 
@@ -105,6 +159,7 @@ public struct GuardStatus: Equatable, Sendable {
         case "Служба local.vpn-guard: загружена": set(\.mainLoaded, true)
         case "Служба local.vpn-guard-watchdog: загружена": set(\.watchdogLoaded, true)
         case "Файрвол: включён, правила совпадают": firewallVerified = true
+        case "Быстрое переключение: выключено": switchingOff = true
         case "ПЛОХО: служба local.vpn-guard НЕ загружена": set(\.mainLoaded, false); addProblem(line)
         case "ПЛОХО: служба local.vpn-guard-watchdog НЕ загружена": set(\.watchdogLoaded, false); addProblem(line)
         default:
@@ -112,6 +167,12 @@ public struct GuardStatus: Equatable, Sendable {
             else if ["ПЛОХО: ", "ОШИБКА", "КРИТИЧНО"].contains(where: line.hasPrefix) { addProblem(line) }
             else if let rest = line.after("ВНИМАНИЕ: ") { warnings.append(rest) }
             else if let rest = line.after("На экране: ") { consoleUser = rest.isEmpty ? nil : rest }
+            else if let rest = line.after("Профиль с VPN: "), Self.isUser(rest) {
+                hasGuardedUserLine = true
+                set(\.guardedUser, rest)
+            }
+            else if let rest = line.after("Второй профиль: ") { if rest == "не задан" { set(\.secondUser, "") } else if Self.isUser(rest) { set(\.secondUser, rest) } }
+            else if let rest = line.after("Вариант профилей: ") { set(\.profileKind, rest) }
             else if line.hasPrefix("Запрет проверен пробным пакетом ") {
                 probe = line
                 if line.hasSuffix("только внутри Mac") { warnings.append("Запрет пока проверен только внутри Mac, без пакета к роутеру") }
@@ -120,6 +181,7 @@ public struct GuardStatus: Equatable, Sendable {
             else if let rest = line.after("Сервер VPN: ") {
                 if let name = ServerName(rest) { set(\.server, name) } else { contradictory = true }
             }
+            else if line.hasPrefix("Новый файл этого сервера ещё не действует") { hasNewFile = true }
             else if let rest = line.after("Можно выбрать: ") { otherServers = rest.split(separator: " ").compactMap { ServerName($0) } }
             else if let rest = line.after("Прокси: ") { if let value = Proxy(rawValue: rest) { set(\.proxy, value) } }
             else if let rest = line.after("Запасной барьер: выключены сетевые службы: ") {
@@ -151,10 +213,13 @@ public struct GuardStatus: Equatable, Sendable {
         modeAge = Int(match.3)
     }
 
+    /// Имя попадает в команду для Терминала, поэтому правило то же, что в vpn-guard.sh.
+    public static func isUser(_ name: String) -> Bool { name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9._-]*/) != nil }
+
     private mutating func parseSession(_ line: String) {
         guard let match = line.wholeMatch(of: /([A-Za-z_][A-Za-z0-9._-]*): (вышел полностью|ещё работает - .*|не проверить, вышел ли)/)
         else { return }
-        guardedUser = String(match.1)
+        if guardedUser == nil { guardedUser = String(match.1) }
         guardedSession = String(match.2)
     }
 }

@@ -2,8 +2,26 @@ import Combine
 import Foundation
 import GuardCore
 
-public enum DetailTab: String, CaseIterable, Sendable {
-    case status = "Статус", journal = "Журнал", diagnostics = "Диагностика"
+public enum DetailTab: CaseIterable, Sendable {
+    case servers, proxy, profiles, speed, general, status, journal, diagnostics, help
+
+    /// Этими тремя пользуются редко, поэтому в окне они под одной вкладкой «Служба».
+    public static let service: [DetailTab] = [.status, .journal, .diagnostics]
+    public var isService: Bool { Self.service.contains(self) }
+
+    public var title: String {
+        switch self {
+        case .servers: "VPN"
+        case .general: tr("Общие", "General")
+        case .status: tr("Статус", "Status")
+        case .proxy: tr("Прокси", "Proxy")
+        case .profiles: tr("Профили", "Accounts")
+        case .speed: tr("Скорость", "Speed")
+        case .journal: tr("Журнал", "Log")
+        case .diagnostics: tr("Диагностика", "Diagnostics")
+        case .help: tr("Помощь", "Help")
+        }
+    }
 }
 
 public struct DetailText: Equatable, Sendable {
@@ -12,7 +30,7 @@ public struct DetailText: Equatable, Sendable {
     public var error: GuardError?
 }
 
-/// Связывает службу и экран: опрос, действия, переключение демо.
+/// Связывает службу и экран: опрос и действия.
 @MainActor
 public final class GuardModel: ObservableObject {
     static let visibleInterval: TimeInterval = 3
@@ -20,38 +38,38 @@ public final class GuardModel: ObservableObject {
 
     @Published public private(set) var ui: GuardUIState
     @Published public private(set) var details: [DetailTab: DetailText] = [:]
-    @Published public private(set) var scenario: DemoGuardService.Scenario = .tunnel
-    @Published public var tab: DetailTab = .status
+    @Published public var tab: DetailTab = .servers {
+        didSet { if tab.isService { serviceTab = tab } }
+    }
+    /// Что было открыто во вкладке «Служба» в прошлый раз.
+    public private(set) var serviceTab: DetailTab = .status
+    /// Открытый вопрос на вкладке «Помощь».
+    @Published public var helpTopic: HelpTopic?
+    /// Тексты берут язык из `Language.current`, а это поле перерисовывает экран после смены.
+    @Published public private(set) var language = Language.current
 
     /// Открыта ли панель или окно: от этого зависит частота опроса.
     public var isVisible = false {
         didSet { if isVisible && !oldValue { nextRefresh = 0 } }
     }
 
-    private let live: any GuardService
-    private let demo: DemoGuardService
+    private let service: any GuardService
     private let installation: () -> InstallationProbe
     private let clock: () -> TimeInterval
     private var nextRefresh: TimeInterval = 0
     private var refreshing = false
-    private var isChangingProxy = false
-    /// Растёт при каждом действии и смене источника. Ответ, запрошенный раньше, отбрасывается.
+    private var isBusyAside = false
+    /// Растёт при каждом действии. Ответ, запрошенный раньше, отбрасывается.
     private var generation = 0
 
-    public init(live: any GuardService = BridgeClient(), demo: DemoGuardService = DemoGuardService(), forceDemo: Bool = false,
+    public init(service: any GuardService = BridgeClient(),
                 installation: @escaping () -> InstallationProbe = { InstallationProbe() },
                 clock: @escaping () -> TimeInterval = MonotonicClock.now) {
-        self.live = live
-        self.demo = demo
+        self.service = service
         self.installation = installation
         self.clock = clock
-        let state = installation().state
-        // Демо по умолчанию только там, где защищать нечего. Если vpn-guard стоит, а моста нет,
-        // показываем честное «неизвестно», а не нарисованный замок.
-        ui = GuardUIState(source: forceDemo || state == .notInstalled ? .demo : .live, installation: state, now: clock())
+        ui = GuardUIState(installation: installation().state, now: clock())
     }
-
-    private var service: any GuardService { ui.source == .demo ? demo : live }
 
     /// Вызывается раз в секунду.
     public func tick() async {
@@ -61,7 +79,7 @@ public final class GuardModel: ObservableObject {
     }
 
     public func refresh() async {
-        guard ui.running == nil, !refreshing, !isChangingProxy else { return }
+        guard ui.running == nil, !refreshing, !isBusyAside else { return }
         refreshing = true
         defer { refreshing = false }
         ui.installation = installation().state
@@ -76,11 +94,12 @@ public final class GuardModel: ObservableObject {
     }
 
     public func perform(_ command: GuardCommand) async {
+        // Мост выполняет одну команду. Окно пароля для нового сервера может ждать минутами.
+        guard !isBusyAside else { return ui.refuse(.rejected(.busy)) }
         guard ui.begin(command) else { return }
         generation += 1
-        let started = generation
-        var result = await request(command, ui.chosen)
-        guard started == generation else { return }
+        // Ответ на саму команду не отбрасывается никогда: иначе экран навсегда остался бы в «Меняю страну…».
+        var result = await request(command, ui.chosen, profiles: ui.chosenProfiles)
         // Для опроса молчание моста безобидно, а действие могло успеть выполниться: это другая подсказка.
         // Оборванный ответ тоже ничего не говорит о результате: мост мог упасть посреди команды.
         switch result {
@@ -90,21 +109,37 @@ public final class GuardModel: ObservableObject {
         }
         generation += 1
         ui.finished(result, at: clock())
-        if ui.source == .demo, command != .use { scenario = command == .on ? .tunnel : .off }
         // Опрос, начатый до действия, может ещё висеть: его ответ уже отброшен, а новый нужен сразу.
         nextRefresh = 0
         await refresh()
     }
 
     /// proxyOn и proxyOff. Без вопроса и без смены главного состояния: защиту они не меняют.
-    public func proxy(_ command: GuardCommand) async -> GuardError? {
-        guard ui.source == .live, ui.running == nil, !isChangingProxy else { return .rejected(.busy) }
+    public func proxy(_ command: GuardCommand) async -> GuardError? { await aside(command) }
+
+    /// addServer и removeServer: меняют только список.
+    /// `isStillRight` спрашивают после свежего статуса: список мог измениться с тех пор, как его видел человек.
+    public func editServers(_ command: GuardCommand, server: ServerName? = nil, config: Data? = nil,
+                            isStillRight: @escaping () -> Bool = { true }) async -> GuardError? {
+        await aside(command, server, config, isStillRight)
+    }
+
+    private func aside(_ command: GuardCommand, _ server: ServerName? = nil, _ config: Data? = nil,
+                       _ isStillRight: (() -> Bool)? = nil) async -> GuardError? {
+        guard ui.running == nil, !isBusyAside else { return .rejected(.busy) }
         // Опрос в это время получил бы от моста «занято» и показал бы ошибку на пустом месте.
-        isChangingProxy = true
+        isBusyAside = true
         generation += 1
-        let result = await request(command)
+        var result: Result<BridgeResponse, GuardError>
+        if let isStillRight {
+            result = await request(.status)
+            if case .success(let response) = result {
+                ui.refreshed(response, at: clock())
+                result = isStillRight() ? await request(command, server, config) : .failure(.rejected(.stateChanged))
+            }
+        } else { result = await request(command, server, config) }
         generation += 1
-        isChangingProxy = false
+        isBusyAside = false
         nextRefresh = 0
         await refresh()
         if case .failure(let error) = result { return error }
@@ -112,26 +147,17 @@ public final class GuardModel: ObservableObject {
     }
 
     public func ask(_ command: GuardCommand, server: ServerName? = nil) { ui.ask(command, server: server) }
+    public func ask(profiles mode: ProfileMode) { ui.ask(.profiles, profiles: mode) }
     public func cancel() { ui.cancel() }
     public func dismissError() { ui.dismissError() }
 
-    public func select(_ source: GuardSource) async {
-        guard source != ui.source, ui.running == nil else { return }
-        reset(to: source)
-        await refresh()
-    }
-
-    public func select(_ scenario: DemoGuardService.Scenario) async {
-        guard ui.source == .demo, ui.running == nil else { return }
-        await demo.select(scenario)
-        self.scenario = scenario
-        reset(to: .demo)
-        await refresh()
-    }
-
     public func loadDetails() async {
         let tab = tab, started = generation
-        if tab == .status { await refresh(); return }
+        switch tab {
+        case .status, .profiles, .servers: return await refresh()
+        case .proxy, .speed, .general, .help: return
+        case .journal, .diagnostics: break
+        }
         details[tab, default: DetailText()].loading = true
         let result = await request(tab == .journal ? .journal : .diagnostics)
         guard started == generation else {
@@ -144,10 +170,16 @@ public final class GuardModel: ObservableObject {
         }
     }
 
-    /// Текст выбранной вкладки вместе с тем, что приложение видит без root.
+    public func select(_ language: Language) {
+        Language.use(language)
+        self.language = language
+    }
+
+    /// Текст выбранной вкладки вместе с тем, что приложение видит без root. Язык службы, русский; для показа есть `ScriptText`.
     public var detailText: String {
         switch tab {
         case .status: ui.status?.rawText ?? ""
+        case .servers, .proxy, .profiles, .speed, .general, .help: ""
         case .journal: details[.journal]?.text ?? ""
         case .diagnostics:
             "Видно без root:\n\(installation().report())\n\nОтчёт vpn-guard:\n"
@@ -155,29 +187,21 @@ public final class GuardModel: ObservableObject {
         }
     }
 
-    public var detailError: GuardError? { tab == .status ? ui.refreshError : details[tab]?.error }
+    public var detailError: GuardError? { [.status, .profiles, .servers].contains(tab) ? ui.refreshError : details[tab]?.error }
     public var detailLoading: Bool { details[tab]?.loading == true }
-
-    private func reset(to source: GuardSource) {
-        generation += 1
-        ui = GuardUIState(source: source, installation: installation().state, now: clock())
-        details = [:]
-        nextRefresh = 0
-    }
 
     private func scheduleRefresh() {
         nextRefresh = clock() + (isVisible ? Self.visibleInterval : Self.hiddenInterval)
     }
 
-    private func request(_ command: GuardCommand, _ server: ServerName? = nil) async -> Result<BridgeResponse, GuardError> {
-        if ui.source == .live {
-            switch ui.installation {
-            case .notInstalled: return .failure(.guardNotInstalled)
-            case .bridgeMissing: return .failure(.bridgeNotInstalled)
-            case .ready: break
-            }
+    private func request(_ command: GuardCommand, _ server: ServerName? = nil, _ config: Data? = nil,
+                         profiles: ProfileMode? = nil) async -> Result<BridgeResponse, GuardError> {
+        switch ui.installation {
+        case .notInstalled: return .failure(.guardNotInstalled)
+        case .bridgeMissing: return .failure(.bridgeNotInstalled)
+        case .ready: break
         }
-        do { return .success(try await service.send(command, server: command.needsServer ? server : nil).checked(for: command)) }
+        do { return .success(try await service.send(command, server: command.needsServer ? server : nil, config: config, profileMode: command == .profiles ? profiles : nil).checked(for: command)) }
         catch let error as GuardError { return .failure(error) }
         catch { return .failure(.io(error.localizedDescription)) }
     }

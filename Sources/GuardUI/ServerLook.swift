@@ -8,19 +8,21 @@ extension ServerName {
         let code = String(text.prefix(2))
         return code == "UK" ? "GB" : code
     }
-    private var isKnownRegion: Bool { Locale.Region.isoRegions.contains { $0.identifier == region } }
+    private var isKnownRegion: Bool { region != "XX" && Locale.Region.isoRegions.contains { $0.identifier == region } }
 
-    /// Страна по-русски; если код незнаком, сам код.
+    /// Страна на языке приложения; если код незнаком, сам код.
     public var country: String {
-        if region == "US" { return "США" }
-        return (isKnownRegion ? Locale(identifier: "ru_RU").localizedString(forRegionCode: region) : nil) ?? region
+        if region == "US" { return tr("США", "USA") }
+        // Так vpn-guard называет сервер, в файле которого имени не было.
+        if region == "XX" { return tr("Без названия", "Unnamed") }
+        return (isKnownRegion ? Locale(identifier: tr("ru_RU", "en_US")).localizedString(forRegionCode: region) : nil) ?? region
     }
 
     /// Страна, а для США и штат: `US-CA-229` - «США, Калифорния».
     public var place: String {
         let parts = text.split(separator: "-")
         guard region == "US", parts.count > 2, let state = Self.states[String(parts[1])] else { return country }
-        return "\(country), \(state)"
+        return "\(country), \(tr(state.ru, state.en))"
     }
 
     public var flag: String {
@@ -39,14 +41,21 @@ extension ServerName {
         }
     }
 
-    private static let states = [
-        "AK": "Аляска", "AL": "Алабама", "AR": "Арканзас", "AZ": "Аризона", "CA": "Калифорния", "CO": "Колорадо", "CT": "Коннектикут",
-        "DC": "Вашингтон, округ Колумбия", "DE": "Делавэр", "FL": "Флорида", "GA": "Джорджия", "HI": "Гавайи", "IA": "Айова", "ID": "Айдахо",
-        "IL": "Иллинойс", "IN": "Индиана", "KS": "Канзас", "KY": "Кентукки", "LA": "Луизиана", "MA": "Массачусетс", "MD": "Мэриленд",
-        "ME": "Мэн", "MI": "Мичиган", "MN": "Миннесота", "MO": "Миссури", "MS": "Миссисипи", "MT": "Монтана", "NC": "Северная Каролина",
-        "ND": "Северная Дакота", "NE": "Небраска", "NH": "Нью-Гэмпшир", "NJ": "Нью-Джерси", "NM": "Нью-Мексико", "NV": "Невада",
-        "NY": "Нью-Йорк", "OH": "Огайо", "OK": "Оклахома", "OR": "Орегон", "PA": "Пенсильвания", "RI": "Род-Айленд", "SC": "Южная Каролина",
-        "SD": "Южная Дакота", "TN": "Теннесси", "TX": "Техас", "UT": "Юта", "VA": "Виргиния", "VT": "Вермонт", "WA": "штат Вашингтон",
-        "WI": "Висконсин", "WV": "Западная Виргиния", "WY": "Вайоминг",
+    private static let states: [String: (ru: String, en: String)] = [
+        "AK": ("Аляска", "Alaska"), "AL": ("Алабама", "Alabama"), "AR": ("Арканзас", "Arkansas"), "AZ": ("Аризона", "Arizona"),
+        "CA": ("Калифорния", "California"), "CO": ("Колорадо", "Colorado"), "CT": ("Коннектикут", "Connecticut"),
+        "DC": ("Вашингтон, округ Колумбия", "Washington, D.C."), "DE": ("Делавэр", "Delaware"), "FL": ("Флорида", "Florida"),
+        "GA": ("Джорджия", "Georgia"), "HI": ("Гавайи", "Hawaii"), "IA": ("Айова", "Iowa"), "ID": ("Айдахо", "Idaho"),
+        "IL": ("Иллинойс", "Illinois"), "IN": ("Индиана", "Indiana"), "KS": ("Канзас", "Kansas"), "KY": ("Кентукки", "Kentucky"),
+        "LA": ("Луизиана", "Louisiana"), "MA": ("Массачусетс", "Massachusetts"), "MD": ("Мэриленд", "Maryland"), "ME": ("Мэн", "Maine"),
+        "MI": ("Мичиган", "Michigan"), "MN": ("Миннесота", "Minnesota"), "MO": ("Миссури", "Missouri"),
+        "MS": ("Миссисипи", "Mississippi"), "MT": ("Монтана", "Montana"), "NC": ("Северная Каролина", "North Carolina"),
+        "ND": ("Северная Дакота", "North Dakota"), "NE": ("Небраска", "Nebraska"), "NH": ("Нью-Гэмпшир", "New Hampshire"),
+        "NJ": ("Нью-Джерси", "New Jersey"), "NM": ("Нью-Мексико", "New Mexico"), "NV": ("Невада", "Nevada"),
+        "NY": ("Нью-Йорк", "New York"), "OH": ("Огайо", "Ohio"), "OK": ("Оклахома", "Oklahoma"), "OR": ("Орегон", "Oregon"),
+        "PA": ("Пенсильвания", "Pennsylvania"), "RI": ("Род-Айленд", "Rhode Island"), "SC": ("Южная Каролина", "South Carolina"),
+        "SD": ("Южная Дакота", "South Dakota"), "TN": ("Теннесси", "Tennessee"), "TX": ("Техас", "Texas"), "UT": ("Юта", "Utah"),
+        "VA": ("Виргиния", "Virginia"), "VT": ("Вермонт", "Vermont"), "WA": ("штат Вашингтон", "Washington"),
+        "WI": ("Висконсин", "Wisconsin"), "WV": ("Западная Виргиния", "West Virginia"), "WY": ("Вайоминг", "Wyoming"),
     ]
 }

@@ -70,6 +70,10 @@ final class Reports: Sendable {
         #expect(proxy.sites == ["example.com:443"] && proxy.logins == (login.map { [$0] } ?? []))
         #expect(reports.all == [nil])
         #expect(await isWaiting { relay.sessionCount == 0 })
+        #expect(relay.traffic == Traffic(down: UInt64(sent.count), up: UInt64(sent.count)))
+        relay.stop()
+        // Счёт переживает остановку: иначе скорость прыгнула бы.
+        #expect(relay.traffic.down == UInt64(sent.count))
     }
 
     @Test(arguments: ways)
@@ -86,6 +90,73 @@ final class Reports: Sendable {
         #expect(!head.contains("eDp5") && !head.contains("keep-alive") && !head.contains("evil"))
         // Сайту пароль прокси не достаётся.
         #expect(head.contains("Proxy-Authorization") == (kind == .http && login != nil))
+    }
+
+    /// Второй запрос по тому же соединению не уходит первому сайту, а ответ просит соединение закрыть.
+    @Test(arguments: ways)
+    func secondRequestDoesNotLeak(fake: FakeProxy.Kind, kind: ProxySettings.Kind, login: String?) async throws {
+        let proxy = try FakeProxy(fake, login: login)
+        let (relay, port) = try await relay(settings(kind, proxy.port, login))
+        defer { relay.stop() }
+        // Просьба о WebSocket или HTTP/2, на которую сайт ответил обычной страницей, ничего не меняет.
+        for (number, ask) in ["", "Connection: Upgrade\r\nUpgrade: websocket\r\n", "Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMA\r\n"].enumerated() {
+            let answer = await talk(port, "POST http://keep.test/ HTTP/1.1\r\n\(ask)Content-Length: 4\r\n\r\nbodyGET http://b.test/ HTTP/1.1\r\nCookie: secret-of-b\r\n\r\n")
+            #expect(answer.contains("\r\nConnection: close\r\n") && !answer.contains("keep-alive") && answer.contains("HTTP/1.1 100 Continue"))
+            #expect(answer.hasSuffix("\r\n\r\nbody"), "\(answer)")
+            #expect(proxy.heads.count == number + 1 && !proxy.heads.joined().contains("b.test"))
+        }
+        #expect(proxy.heads[1].contains("Upgrade: websocket") && !proxy.heads[2].lowercased().contains("upgrade") && !proxy.heads[2].contains("HTTP2"))
+    }
+
+    /// Сайт согласился: дальше соединение принадлежит WebSocket в обе стороны, и присланное заранее не теряется.
+    @Test(arguments: ways)
+    func webSocketPasses(fake: FakeProxy.Kind, kind: ProxySettings.Kind, login: String?) async throws {
+        let proxy = try FakeProxy(fake, login: login)
+        let (relay, port) = try await relay(settings(kind, proxy.port, login))
+        defer { relay.stop() }
+        let (head, back) = await background { () -> (String?, String) in
+            guard let wire = Wire(port: port) else { return (nil, "") }
+            defer { wire.close() }
+            wire.send("GET http://ws.test/ HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nраз ")
+            let head = wire.head()
+            wire.send("два"); wire.finish()
+            return (head, String(decoding: wire.toEnd(), as: UTF8.self))
+        }
+        #expect(head?.hasPrefix("HTTP/1.1 101 ") == true && head?.contains("Upgrade: websocket") == true && back == "раз два")
+        #expect(await isWaiting { relay.sessionCount == 0 })
+    }
+
+    /// Сайт отказался и ждёт, пока соединение закроет программа, а она уже закончила. Никто никого ждать не должен.
+    @Test(.timeLimit(.minutes(1)), arguments: [(FakeProxy.Kind.http, ProxySettings.Kind.http), (.socks5, .socks5)], ["", "раз"])
+    func refusedWebSocketEnds(_ kinds: (FakeProxy.Kind, ProxySettings.Kind), early: String) async throws {
+        let proxy = try FakeProxy(kinds.0)
+        let (relay, port) = try await relay(settings(kinds.1, proxy.port))
+        defer { relay.stop() }
+        let start = ContinuousClock.now
+        let (head, isEnded) = await background { () -> (String?, Bool) in
+            guard let wire = Wire(port: port) else { return (nil, false) }
+            defer { wire.close() }
+            wire.send("GET http://nows.example/ HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n" + early)
+            let head = wire.head()
+            wire.finish()
+            return (head, wire.toEnd().isEmpty)
+        }
+        #expect(head?.hasPrefix("HTTP/1.1 200 ") == true && head?.contains("Connection: close") == true && isEnded)
+        #expect(await isWaiting { relay.sessionCount == 0 })
+        // Дольше - значит, дождались предела ожидания сайта, а не конца.
+        #expect(ContinuousClock.now - start < .seconds(5))
+        // Присланное раньше согласия сайту не досталось.
+        #expect(proxy.heads.count == 1)
+    }
+
+    @Test func requestBody() {
+        func length(_ fields: String, _ start: String = "POST http://a.com/ HTTP/1.1") -> Int?? { HTTPHead(Data("\(start)\r\n\(fields)\r\n".utf8)).map(\.bodyLength) }
+        #expect(length("") == .some(0) && length("Content-Length: 12\r\n") == .some(12) && length("Content-Length: 1\r\nContent-Length: 1\r\n") == .some(1))
+        #expect(length("Transfer-Encoding: chunked\r\n") == .some(nil) && length("Upgrade: websocket\r\n") == .some(0))
+        for bad in ["-1", "x", "", "1, 2", "99999999999999999999"] { #expect(length("Content-Length: \(bad)\r\n") == nil) }
+        #expect(length("Content-Length: 1\r\nContent-Length: 2\r\n") == nil)
+        let head = Data("HTTP/1.1 200 OK\r\nX: ".utf8) + Data([0xFF]) + Data("\r\nKeep-Alive: 5\r\nconnection: keep-alive\r\n\r\n".utf8)
+        #expect(HTTPHead.closing(head) == Data("HTTP/1.1 200 OK\r\nX: ".utf8) + Data([0xFF]) + Data("\r\nConnection: close\r\n\r\n".utf8))
     }
 
     @Test(arguments: [FakeProxy.Kind.http, .socks5])
@@ -115,7 +186,7 @@ final class Reports: Sendable {
 
     /// Главное: без прокси сайт не открывается, а не открывается напрямую.
     @Test func neverGoesDirect() async throws {
-        let site = try FakeProxy(.http), dead = try FakeProxy(.http).port
+        let dead = try FakeProxy(.http).port, site = try FakeProxy(.http)
         let (relay, port) = try await relay(settings(.http, dead))
         defer { relay.stop() }
         for text in ["CONNECT 127.0.0.1:\(site.port) HTTP/1.1\r\n\r\n", "GET http://127.0.0.1:\(site.port)/ HTTP/1.1\r\n\r\n"] {
@@ -153,7 +224,8 @@ final class Reports: Sendable {
         for text in ["GET / HTTP/1.1\r\n\r\n", "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "CONNECT example.com HTTP/1.1\r\n\r\n",
                      "CONNECT a b:1 HTTP/1.1\r\n\r\n", "CONNECT e.com:0 HTTP/1.1\r\n\r\n", "CONNECT e.com:99999 HTTP/1.1\r\n\r\n",
                      "CONNECT e.com:443 HTTP/1.1\r\nX: 1\nY: 2\r\n\r\n", "GET ftp://e.com/ HTTP/1.1\r\n\r\n", "GET http://u:p@e.com/ HTTP/1.1\r\n\r\n", "\r\n\r\n"] {
-            #expect(await talk(port, text).hasPrefix("HTTP/1.1 400 "), "\(text)")
+            let answer = await talk(port, text)
+            #expect(answer.hasPrefix("HTTP/1.1 400 ") && !answer.contains("VPNALL"), "\(text)")
         }
         // Недосказанный и бесконечный заголовок соединение не держат.
         #expect(await talk(port, "CONNECT e.com:443 HTTP/1.1\r\n") == "")
@@ -271,5 +343,48 @@ final class Reports: Sendable {
         #expect(Upstream.address("192.0.2.1") == [1, 192, 0, 2, 1] && Upstream.address("::1").count == 17)
         #expect(Upstream.address("a.com") == [3, 5] + Array("a.com".utf8))
         #expect(HTTPHead(Data("CONNECT [::1]:443 HTTP/1.1\r\n\r\n".utf8))?.host == "::1")
+    }
+}
+
+@Suite struct ProxyFileTests {
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "vpnall-proxies-\(UUID().uuidString)")
+    private var url: URL { folder.appending(path: "VPNALL/proxies.json") }
+
+    @Test func passwordIsWrittenOnlyOnRequest() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = ProxyFile(url)
+        #expect(try file.load().isEmpty)
+        let settings = try ProxySettings(kind: .socks5, host: "192.0.2.10", port: "1080", user: "u", password: "secret-word")
+        let open = try ProxySettings(kind: .http, host: "192.0.2.20", port: "80", user: "", password: "")
+        let asked = SavedProxy(settings, remembersPassword: false), kept = SavedProxy(settings, remembersPassword: true), free = SavedProxy(open, remembersPassword: false)
+        try file.save([asked, free])
+        #expect(try !String(contentsOf: url, encoding: .utf8).contains("secret-word"))
+        #expect(try file.load().map(\.settings) == [nil, open])
+        try file.save([kept])
+        #expect(try file.load() == [kept])
+        // Галочку сняли: пароль исчезает и из файла.
+        try file.save([asked])
+        #expect(try !String(contentsOf: url, encoding: .utf8).contains("secret-word"))
+    }
+
+    @Test func fileIsPrivate() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try ProxyFile(url).save([])
+        func mode(_ url: URL) throws -> Int { try #require(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) }
+        #expect(try mode(url) == 0o600 && mode(url.deletingLastPathComponent()) == 0o700)
+        #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path) == ["proxies.json"])
+    }
+
+    @Test func damagedFile() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("мусор".utf8).write(to: url)
+        #expect(throws: (any Error).self) { try ProxyFile(url).load() }
+        // Испорченная строка не мешает остальным.
+        let bad = #"{"id":"\#(UUID())","kind":"http","host":"a b\r\nX: 1","port":80,"user":"","remembersPassword":false}"#
+        let good = #"{"id":"\#(UUID())","kind":"http","host":"a.com","port":80,"user":"u","remembersPassword":false}"#
+        try Data("[\(bad),\(good)]".utf8).write(to: url)
+        #expect(try ProxyFile(url).load().map(\.host) == ["a.com"])
     }
 }

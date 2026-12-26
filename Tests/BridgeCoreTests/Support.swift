@@ -8,6 +8,8 @@ final class FakeScript: GuardExecuting {
     struct State {
         var calls: [ScriptAction] = []
         var server: ServerName?
+        var config: Data?
+        var profileMode: ProfileMode?
         var codes: [ScriptAction: Int32] = [:]
         var failure: BridgeFailure?
         var gate: DispatchSemaphore?
@@ -23,7 +25,7 @@ final class FakeScript: GuardExecuting {
     func setGate(_ gate: DispatchSemaphore?) { state.withLockUnchecked { $0.gate = gate } }
 
     /// Ведёт себя как исправный vpn-guard: status подтверждает последнее on или off.
-    func run(_ action: ScriptAction, server: ServerName?, limit: TimeInterval?, cancellation: Cancellation, expected: Generation??) throws -> ScriptResult {
+    func run(_ action: ScriptAction, server: ServerName?, config: Data?, profileMode: ProfileMode?, limit: TimeInterval?, cancellation: Cancellation, expected: Generation??) throws -> ScriptResult {
         if let expected, expected != generation() { throw BridgeError(.stateChanged) }
         let (code, failure, gate, isOn) = state.withLockUnchecked { state in
             state.calls.append(action)
@@ -31,6 +33,9 @@ final class FakeScript: GuardExecuting {
             case .use: state.server = server
             case .on, .off: state.isOn = action == .on
             case .proxyOn, .proxyOff: state.proxy = action == .proxyOn
+            case .profiles: state.profileMode = profileMode
+            case .addServer: state.config = config
+            case .removeServer: state.server = nil
             case .status, .test: break
             }
             return (state.codes[action] ?? 0, state.failure, state.gate, state.isOn ?? state.proxy.map { _ in true })
@@ -38,6 +43,12 @@ final class FakeScript: GuardExecuting {
         gate?.wait()
         if let failure { throw BridgeError(failure) }
         guard action == .status, let isOn else { return ScriptResult(exitCode: code, output: "вывод \(action.rawValue)") }
+        if let mode = state.withLock({ $0.profileMode }) {
+            let args = mode.arguments
+            let profiles = "\nПрофиль с VPN: mac\nВариант профилей: \(args[0])\nВторой профиль: \(args.dropFirst().first ?? "не задан")"
+            let status = isOn ? Self.onText : Self.offText + "\nПЛОХО: режим неизвестен, основная служба не работает"
+            return ScriptResult(exitCode: isOn ? code : 1, output: status + profiles + "\nПрокси: выключен\nБыстрое переключение: выключено")
+        }
         return ScriptResult(exitCode: code, output: (isOn ? Self.onText : Self.offText) + (state.withLock { $0.server }.map { "\nСервер VPN: \($0.text)" } ?? "")
             + (state.withLock { $0.proxy }.map { "\nПрокси: \($0 ? "включён" : "выключен")" } ?? ""))
     }
@@ -71,14 +82,17 @@ final class TemporaryDirectory: Sendable {
 
 let server = ServerName("NL-FREE-12")!
 let ticket = Data(repeating: 7, count: 32)
+let config = Data("[Interface]\nсекрет\n".utf8)
 
 extension GuardExecuting {
     /// Для проверок, которым всё равно, какой сервер.
     func run(_ action: ScriptAction) throws -> ScriptResult {
-        try run(action, server: action == .use ? server : nil, limit: nil, cancellation: .never, expected: nil)
+        try run(action, server: action.needsServer ? server : nil, config: action == .addServer ? config : nil,
+                profileMode: action == .profiles ? .second("family") : nil, limit: nil, cancellation: .never, expected: nil)
     }
 }
 
 func request(_ command: GuardCommand) -> BridgeRequest {
-    BridgeRequest(command: command, authorization: command.weakensProtection ? ticket : nil, server: command.needsServer ? server : nil)!
+    BridgeRequest(command: command, authorization: command.needsPassword ? ticket : nil, server: command.needsServer ? server : nil,
+                  config: command.needsConfig ? config : nil, profileMode: command.needsProfiles ? .second("family") : nil)!
 }

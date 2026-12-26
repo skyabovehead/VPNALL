@@ -13,6 +13,8 @@ func fixture(_ name: String) throws -> GuardStatus {
 @Suite struct StatusParsingTests {
     @Test(arguments: [
         ("tunnel", GuardIndicator.closed, GuardStatus.Mode.tunnel),
+        ("all", .closed, .tunnel),
+        ("all-expired", .closed, .closed),
         ("trial", .closed, .tunnel),
         ("closed", .closed, .closed),
         ("closed-warnings", .closed, .closed),
@@ -55,6 +57,27 @@ func fixture(_ name: String) throws -> GuardStatus {
         #expect(status.mode == nil)
     }
 
+    /// off оборвался на полпути: служб нет, запрет файрвола остался. Это не «выключено».
+    @Test func unfinishedOff() throws {
+        let half = try fixture("off-unfinished")
+        #expect(half.blockRemains && !half.switchedOff && half.indicator == .failed && half.otherProblems.isEmpty)
+        #expect(!half.confirms(.off, elapsed: 0) && half.server == nil)
+        // Сервер выбран какой нужно, но выключенной защиту не назвать: use не подтверждён.
+        let chosen = GuardStatus(parsing: half.rawText + "\nСервер VPN: NL-1\n", exitCode: 1)
+        #expect(chosen.server == ServerName("NL-1") && !chosen.confirms(.use, server: ServerName("NL-1"), elapsed: 0))
+        #expect(GuardStatus(parsing: try fixture("off").rawText + "\nСервер VPN: NL-1\n", exitCode: 1).confirms(.use, server: ServerName("NL-1"), elapsed: 0))
+        // Та же строка при работающем стороже значит другое: выключения никто не начинал.
+        let crashed = GuardStatus(parsing: half.rawText.replacingOccurrences(of: "ПЛОХО: служба local.vpn-guard-watchdog НЕ загружена", with: "Служба local.vpn-guard-watchdog: загружена"), exitCode: 1)
+        #expect(!crashed.blockRemains && crashed.indicator == .failed && crashed.otherProblems.count == 3)
+    }
+
+    @Test func unfinishedProfiles() throws {
+        let half = try fixture("profiles-unfinished")
+        #expect(half.profilesUnfinished && half.indicator == .failed && half.otherProblems.isEmpty)
+        let worse = GuardStatus(parsing: half.rawText.replacingOccurrences(of: "Файрвол: включён, правила совпадают", with: "ПЛОХО: файрвол выключен или правила другие"), exitCode: 1)
+        #expect(worse.otherProblems == ["файрвол выключен или правила другие"])
+    }
+
     @Test func readsDetails() throws {
         let tunnel = try fixture("tunnel")
         #expect(tunnel.detail == "VPN через utun9")
@@ -73,6 +96,8 @@ func fixture(_ name: String) throws -> GuardStatus {
 
     @Test func readsServers() throws {
         let status = try fixture("servers")
+        #expect(!status.hasNewFile)
+        #expect(try fixture("server-new-file").hasNewFile && fixture("server-new-file").indicator == .closed)
         #expect(status.server?.text == "US-MA-301")
         #expect(status.otherServers.map(\.text) == ["JP-FREE-5", "NL-FREE-12"])
         #expect(status.indicator == .closed && status.problems.isEmpty)
@@ -170,5 +195,57 @@ func fixture(_ name: String) throws -> GuardStatus {
         // Режим записан до начала команды: он мог остаться от прежней службы.
         let old = try fixture("tunnel").rawText.replacingOccurrences(of: "обновлён 1 с", with: "обновлён 60 с")
         #expect(!GuardStatus(parsing: old, exitCode: 0).confirms(.on, elapsed: 5))
+    }
+
+    /// Второй профиль удалили из macOS: VPN у первого работает, а человеку есть что сказать.
+    @Test func secondAccountIsGone() throws {
+        let gone = try fixture("second-gone")
+        #expect(gone.indicator == .closed && gone.secondUserMissing && gone.profileMode == .second("family") && !gone.profilesUnfinished)
+        #expect(try !fixture("tunnel").secondUserMissing)
+    }
+
+    @Test func profileModes() throws {
+        let all = try fixture("all"), one = try fixture("single"), second = try fixture("open")
+        #expect(all.profileMode == .all && all.secondUser == "" && all.consoleUser == "guest" && all.guardedSession == nil)
+        #expect(try fixture("all-expired").trial?.contains("во всех профилях") == true)
+        #expect(one.profileMode == .one && second.profileMode == .second("family"))
+        let restart = GuardStatus(parsing: second.rawText + "\nВНИМАНИЕ: перезагрузи Mac, чтобы выключить быстрое переключение во всех сеансах", exitCode: 0)
+        #expect(restart.profileRestartRequired && !restart.fastSwitching && !one.profileRestartRequired)
+        for status in [all, one, second, try fixture("tunnel"), try fixture("off")] {
+            for mode in [ProfileMode.one, .second("family"), .second("wrong"), .all] {
+                #expect(status.confirms(.profiles, profileMode: mode, elapsed: 5) == (status.profileMode == mode))
+            }
+            #expect(!status.confirms(.profiles, elapsed: 5))
+        }
+        for name in ["no-watchdog", "closed-warnings", "off-will-return", "tunnel-broken", "stale", "launchd-silent-off"] {
+            let bad = try fixture(name)
+            #expect(!bad.confirms(.profiles, profileMode: .second("family"), elapsed: 5))
+        }
+        for line in ["Прокси: включён", "Прокси: не проверить", ""] {
+            let status = GuardStatus(parsing: all.rawText.replacing("Прокси: выключен", with: line), exitCode: 0)
+            #expect(!status.confirms(.profiles, profileMode: .all, elapsed: 5))
+        }
+        let old = GuardStatus(parsing: all.rawText.replacing("Вариант профилей: all\n", with: ""), exitCode: 0)
+        #expect(old.profileMode == nil && old.indicator == .closed && !old.confirms(.profiles, profileMode: .one, elapsed: 5))
+        for line in ["Вариант профилей: one", "Вариант профилей: all", "Вариант профилей: second", "Второй профиль: other"] {
+            let status = GuardStatus(parsing: second.rawText + "\n" + line, exitCode: 0)
+            #expect(status.profileMode == nil && !status.confirms(.profiles, profileMode: .second("family"), elapsed: 5))
+        }
+        for line in ["Профиль с VPN: mac", "Второй профиль: family", "Вариант профилей: second", "Быстрое переключение: выключено"] {
+            let status = GuardStatus(parsing: second.rawText.replacing(line, with: ""), exitCode: 0)
+            #expect(!status.confirms(.profiles, profileMode: .second("family"), elapsed: 5))
+        }
+    }
+
+    @Test func accounts() {
+        func parse(_ text: String) -> GuardStatus { GuardStatus(parsing: text, exitCode: 0) }
+        let both = parse("Профиль с VPN: work\nВторой профиль: home\n")
+        #expect(both.guardedUser == "work" && both.secondUser == "home" && !both.fastSwitching)
+        #expect(parse("Профиль с VPN: work\nВторой профиль: не задан\n").secondUser == "")
+        #expect(parse("mac: вышел полностью\n").secondUser == nil)
+        #expect(parse("ВНИМАНИЕ: быстрое переключение включено, у home сети не будет\n").fastSwitching)
+        // Имя попадёт в команду для Терминала.
+        #expect(parse("Второй профиль: home; rm -rf /\nПрофиль с VPN: $(id)\n").secondUser == nil)
+        #expect(parse("Профиль с VPN: $(id)\n").guardedUser == nil)
     }
 }

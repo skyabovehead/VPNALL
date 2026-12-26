@@ -327,7 +327,7 @@ if [ "$PART" = kill ]; then
     flag; out=$(remove --yes); rc=$?; t "обрыв перед шагом $n: удаление всё убрало" eval '[ "$rc" = 0 ] && clean || { echo "$out"; false; }'
     n=$((n+1))
   done
-  t "проверены все шаги" test "$n" -gt 7
+  t "оборван каждый шаг установки" test "$n" -gt 7
   t "без обрыва установка проходит" installed
   flag; remove --yes >/dev/null
 fi

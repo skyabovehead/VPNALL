@@ -67,7 +67,7 @@ not_installed
 echo "План:"
 echo "  программа: $BRIDGE_BIN"
 echo "  служба:    $BRIDGE_PLIST, работает от root, стартует вместе с Mac"
-echo "  право:     $RIGHT, пароль администратора при каждом выключении защиты"
+echo "  право:     $RIGHT, пароль администратора при каждом выключении защиты и добавлении VPN"
 echo "  сокет:     $BRIDGE_SOCKET, доступен группе admin"
 echo "Источник: $SRC_BIN"
 echo "SHA-256:  $SUM"

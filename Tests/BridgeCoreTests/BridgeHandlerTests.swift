@@ -35,6 +35,20 @@ import Testing
         #expect(handler.handle(request(.proxyOn)).exitCode == 1)
     }
 
+    /// Пароль нужен для добавления, итог решает код скрипта, status не нужен.
+    @Test func serversAreEditedOnce() {
+        let handler = makeHandler()
+        #expect(handler.handle(request(.addServer)).exitCode == 0 && handler.handle(request(.removeServer)).exitCode == 0)
+        #expect(script.calls == [.addServer, .removeServer])
+        #expect(script.state.withLock { $0.config } == config)
+        script.setCode(1, for: .addServer)
+        #expect(handler.handle(request(.addServer)).exitCode == 1)
+        let denied = makeHandler(.denied)
+        #expect(denied.handle(request(.addServer)).failure == .notAuthorized)
+        #expect(script.calls.count == 3)
+        #expect(denied.handle(request(.removeServer)).exitCode == 0)
+    }
+
     /// off открывает сеть всем профилям, поэтому его вызывает только явная команда off.
     @Test func onlyOffOpensNetwork() {
         let handler = makeHandler()
@@ -46,8 +60,20 @@ import Testing
     func offNeedsAuthorization(verdict: AuthorizationVerdict, failure: BridgeFailure) {
         let handler = makeHandler(verdict)
         #expect(handler.handle(request(.off)).failure == failure)
+        #expect(handler.handle(request(.profiles)).failure == failure)
         #expect(script.calls.isEmpty)
         #expect(handler.handle(request(.on)).exitCode == 0)
+    }
+
+    @Test func profileChangeRequiresTwoConfirmations() {
+        let handler = makeHandler()
+        _ = handler.handle(request(.on))
+        #expect(handler.handle(request(.profiles)).exitCode == 0)
+        #expect(script.calls.suffix(3) == [.profiles, .status, .status])
+        #expect(script.state.withLock { $0.profileMode } == .second("family"))
+        script.setCode(1, for: .profiles)
+        #expect(handler.handle(request(.profiles)).exitCode == 1)
+        #expect(script.calls.last == .profiles)
     }
 
     @Test func failuresAreReported() {
@@ -86,9 +112,10 @@ import Testing
         #expect(handler.handle(request(.status)).exitCode == 0)
     }
 
-    @Test func onePasswordWindowAndOnStillWorks() async throws {
+    @Test(arguments: [GuardCommand.off, .profiles])
+    func onePasswordWindowAndOnStillWorks(command: GuardCommand) async throws {
         let window = SlowAuthorization(), handler = BridgeHandler(script: script, authorization: window, timing: .quick)
-        async let first = background { handler.handle(request(.off)) }
+        async let first = background { handler.handle(request(command)) }
         try await eventually { window.asked.isSet }
         #expect(handler.handle(request(.off)).failure == .busy)
         #expect(handler.handle(request(.on)).exitCode == 0)
@@ -98,17 +125,18 @@ import Testing
         #expect(script.calls == [.on, .status, .status])
     }
 
-    @Test func latePasswordOrLeftClientDoesNotTurnOff() async throws {
+    @Test(arguments: [GuardCommand.off, .profiles])
+    func latePasswordOrLeftClientCannotChangeState(command: GuardCommand) async throws {
         let window = SlowAuthorization(), left = Flag()
         let handler = BridgeHandler(script: script, authorization: window, timing: .init(authorization: 0.05))
-        async let late = background { handler.handle(request(.off)) }
+        async let late = background { handler.handle(request(command)) }
         try await eventually { window.asked.isSet }
         try await Task.sleep(for: .milliseconds(80))
         window.answer.signal()
         #expect(await late.failure == .authorizationExpired)
         left.set()
         window.answer.signal()
-        #expect(handler.handle(request(.off), cancellation: left.cancellation).failure == .cancelled)
+        #expect(handler.handle(request(command), cancellation: left.cancellation).failure == .cancelled)
         #expect(script.calls.isEmpty)
     }
 

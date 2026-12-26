@@ -9,6 +9,10 @@ struct HTTPHead: Equatable {
     let path: String?
     let version: String
     let fields: [String]
+    /// Сколько байт тела идёт за заголовком. nil: заранее не известно.
+    let bodyLength: Int?
+    /// WebSocket без шифрования: после согласия сайта (код 101) по соединению идёт не HTTP.
+    let isUpgrade: Bool
 
     init?(_ data: Data) {
         // Байты вне ASCII, NUL и одиночные переводы строк в заголовке - повод отказать, а не гадать.
@@ -32,6 +36,17 @@ struct HTTPHead: Equatable {
             (authority, usual) = (rest[..<end], 80)
             path = rest[end...].hasPrefix("/") ? String(rest[end...]) : "/" + rest[end...]
         }
+        // Другие переходы, например `h2c` у curl, просто не предлагаем сайту: он ответит обычной страницей.
+        let isChunked = fields.contains { $0.lowercased().hasPrefix("transfer-encoding:") }
+        let upgrades = fields.filter { $0.lowercased().hasPrefix("upgrade:") }.map { $0.dropFirst(8).trimmingCharacters(in: .whitespaces).lowercased() }
+        isUpgrade = method != "CONNECT" && !isChunked && upgrades == ["websocket"]
+        let lengths = fields.filter { $0.lowercased().hasPrefix("content-length:") }.map { $0.dropFirst(15).trimmingCharacters(in: .whitespaces) }
+        if method == "CONNECT" || isChunked {
+            bodyLength = nil
+        } else if let length = lengths.first {
+            guard Set(lengths).count == 1, length.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let number = Int(length) else { return nil }
+            bodyLength = number
+        } else { bodyLength = 0 }
         guard let site = Self.split(authority, usual) else { return nil }
         (host, port) = site
     }
@@ -61,12 +76,20 @@ struct HTTPHead: Equatable {
     /// `full` - с полным адресом, для HTTP-прокси. Через SOCKS5 запрос уходит уже самому сайту.
     func forwarded(full: Bool, authorization: String) -> Data {
         // Upgrade остаётся: иначе перестали бы работать WebSocket без шифрования.
-        let upgrade = fields.contains { $0.lowercased().hasPrefix("upgrade:") }
-        let dropped = ["proxy-authorization:", "proxy-connection:", "keep-alive:", "host:"] + (upgrade ? [] : ["connection:"])
+        let dropped = ["proxy-authorization:", "proxy-connection:", "keep-alive:", "host:"] + (isUpgrade ? [] : ["connection:", "upgrade:", "http2-settings:"])
         let kept = fields.filter { field in !dropped.contains { field.lowercased().hasPrefix($0) } }
         let target = full ? "http://\(site)\(path ?? "/")" : path ?? "/"
         return Data(("\(method) \(target) \(version)\r\nHost: \(site)\r\n" + kept.map { $0 + "\r\n" }.joined()
-            + (upgrade ? "" : "Connection: close\r\n") + (full ? authorization : "") + "\r\n").utf8)
+            + (isUpgrade ? "" : "Connection: close\r\n") + (full ? authorization : "") + "\r\n").utf8)
+    }
+
+    /// Заголовок ответа с просьбой закрыть соединение: следующий запрос программа пришлёт по новому, и он уйдёт своему сайту.
+    static func closing(_ head: Data) -> Data {
+        // Latin-1 возвращает любые байты без изменений.
+        guard let text = String(data: head, encoding: .isoLatin1) else { return head }
+        let dropped = ["connection:", "proxy-connection:", "keep-alive:"]
+        let lines = text.components(separatedBy: "\r\n").filter { line in !line.isEmpty && !dropped.contains { line.lowercased().hasPrefix($0) } }
+        return (lines + ["Connection: close"]).joined(separator: "\r\n").appending("\r\n\r\n").data(using: .isoLatin1) ?? head
     }
 
     /// Код из первой строки ответа.

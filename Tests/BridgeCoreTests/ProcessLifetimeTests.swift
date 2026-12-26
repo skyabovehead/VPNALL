@@ -30,11 +30,12 @@ import Testing
     }
 
     /// R2, R7: срок ответа вышел, но команда доходит до конца. До этого всё остальное получает «занято».
-    @Test(arguments: [ScriptAction.on, .off])
+    @Test(arguments: [ScriptAction.on, .off, .profiles])
     func slowChangeIsNotInterrupted(action: ScriptAction) async throws {
         let helper = try RealHelper(state: "partial"), script = helper.script(timeout: 0.5)
         try helper.behave("slow", on: action)
-        #expect(throws: BridgeError(.stillRunning)) { try script.run(action) }
+        let profileMode: ProfileMode? = action == .profiles ? .one : nil
+        #expect(throws: BridgeError(.stillRunning)) { try script.run(action, profileMode: profileMode) }
         #expect(helper.alive.count == 1)
         for next in [ScriptAction.on, .off, .status] { #expect(throws: BridgeError(.busy)) { try script.run(next) } }
         #expect(helper.log == ["begin \(action.rawValue)"])
@@ -43,7 +44,7 @@ import Testing
         #expect(helper.state == action.rawValue)
         try await eventually { !script.isBusy() }
         try helper.normal(action)
-        #expect(try helper.script().run(action).exitCode == 0)
+        #expect(try helper.script().run(action, profileMode: profileMode).exitCode == 0)
     }
 
     @Test func cancellationDoesNotInterruptChange() async throws {
@@ -239,6 +240,17 @@ import Testing
         await #expect(throws: GuardError.rejected(.unconfirmed)) { try await client.send(.use, server: ServerName("JP-5")) }
     }
 
+    @Test(arguments: ["on", "off"]) func profilesAreConfirmed(state: String) async throws {
+        let helper = try RealHelper(state: state), (bridge, client) = try serve(helper, helper.handler(confirm: 0.6))
+        defer { bridge.stop() }
+        for mode in [ProfileMode.one, .all, .second("home")] {
+            #expect(try await client.send(.profiles, profileMode: mode).exitCode == 0)
+            #expect(helper.state == state)
+        }
+        try helper.behave("liar", on: .profiles)
+        await #expect(throws: GuardError.rejected(.unconfirmed)) { try await client.send(.profiles, profileMode: .second("other")) }
+    }
+
     /// Код 0 - ещё не успех. Половина служб, ничего не сделано, непригодный status - всё это «не подтверждено».
     @Test(arguments: [("partial", GuardCommand.on, ScriptAction.on), ("liar", .on, .on), ("partial", .off, .off), ("liar", .off, .off),
                       ("error", .on, .status), ("hang", .off, .status)])
@@ -265,11 +277,11 @@ import Testing
     }
 
     /// R5: клиент ушёл после старта off. Команда дошла до последнего шага, другие до этого получали «занято».
-    @Test(arguments: [GuardCommand.on, .off])
+    @Test(arguments: [GuardCommand.on, .off, .profiles])
     func disconnectedClientDoesNotInterrupt(command: GuardCommand) async throws {
         let helper = try RealHelper(state: "partial"), (server, client) = try serve(helper, helper.handler())
         defer { server.stop() }
-        try helper.behave("slow", on: command == .on ? .on : .off)
+        try helper.behave("slow", on: try #require(ScriptAction(rawValue: command.rawValue)))
         let fd = try UnixSocket.open()
         try UnixSocket.withAddress(helper.directory.file("run/s")) { connect(fd, $0, $1) }
         try UnixSocket.write(request(command).encoded(), to: fd, deadline: MonotonicClock.uptime() + 5)

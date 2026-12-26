@@ -32,13 +32,19 @@ import Testing
 
     @Test func everyCommandWorks() async throws {
         for command in GuardCommand.allCases {
-            #expect(try await client.send(command, server: command.needsServer ? ServerName("NL-FREE-12") : nil).command == command)
+            #expect(try await client.send(command, server: command.needsServer ? ServerName("NL-FREE-12") : nil, config: command.needsConfig ? config : nil,
+                                          profileMode: command.needsProfiles ? .second("family") : nil).command == command)
         }
-        #expect(script.calls == [.status, .test, .on, .status, .status, .off, .status, .use, .status, .status, .proxyOn, .status, .proxyOff, .status])
+        #expect(script.calls == [.status, .test, .on, .status, .status, .off, .status, .use, .status, .status, .proxyOn, .status, .proxyOff, .status, .addServer, .removeServer, .profiles, .status, .status])
+        #expect(script.state.withLock { $0.config } == config)
+        let big = Data(repeating: 0xFF, count: BridgeProtocol.maxConfigBytes)
+        #expect(try await client.send(.addServer, server: nil, config: big).exitCode == 0)
+        #expect(script.state.withLock { $0.config } == big)
+        await #expect(throws: GuardError.rejected(.badRequest)) { try await self.client.send(.addServer, server: nil, config: big + big) }
     }
 
     @Test func injectionNeverReachesScript() throws {
-        for line in ["VPNALL/1 status; id\n", "VPNALL/1 on && id\n", "VPNALL/1 set-conf /tmp/x\n", "VPNALL/1 pause\n", "VPNALL/1 proxy-on 192.0.2.1\n", "VPNALL/1 proxyOn\n", "VPNALL/1 use\n", "VPNALL/1 use ../wg\n", "VPNALL/1 use NL-1;id\n", "VPNALL/1 use NL-1 --x\n", "GET / HTTP/1.1\r\n\r\n", "", String(repeating: "x", count: 5000)] {
+        for line in ["VPNALL/1 profiles all\n", "VPNALL/1 profiles \(String(repeating: "a", count: 64)) second home;id\n", "VPNALL/1 status; id\n", "VPNALL/1 on && id\n", "VPNALL/1 set-conf /tmp/x\n", "VPNALL/1 pause\n", "VPNALL/1 proxy-on 192.0.2.1\n", "VPNALL/1 proxyOn\n", "VPNALL/1 use\n", "VPNALL/1 use ../wg\n", "VPNALL/1 use NL-1;id\n", "VPNALL/1 use NL-1 --x\n", "VPNALL/1 add-server\n", "VPNALL/1 add-server /etc/passwd\n", "VPNALL/1 remove-server\n", "VPNALL/1 remove-server ../wg\n", "GET / HTTP/1.1\r\n\r\n", "", String(repeating: "x", count: 5000)] {
             // На длинный мусор сервер вправе закрыть соединение, не дочитав.
             guard let data = try? raw(line), !data.isEmpty else { continue }
             #expect(throws: GuardError.rejected(.badRequest)) { try BridgeResponse.decode(data, for: .status) }

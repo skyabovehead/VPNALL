@@ -6,8 +6,9 @@ import os
 ///
 /// - on и off не пересекаются: второй получает `busy`, а не ждёт очереди.
 /// - status и diagnostics, которые пересеклись с on или off, тоже получают `busy`: они могли увидеть промежуточное состояние.
-/// - on, off и use успешны, только если после них это подтвердил status, для on и use - дважды подряд.
+/// - on, off, use и profiles успешны, только если после них это подтвердил status, для on, use и profiles - дважды подряд.
 /// - use во всём остальном ведёт себя как on: меняет состояние, не прерывается, пароля не требует.
+/// - add-server и remove-server меняют только список. Их итог - код скрипта: он меняет либо всё, либо ничего.
 /// - Начатые on и off не прерываются. Уход клиента и остановка моста отменяют только то, что ещё не запущено.
 public final class BridgeHandler: Sendable {
     struct Timing: Sendable {
@@ -39,7 +40,10 @@ public final class BridgeHandler: Sendable {
             case .on: ScriptAction.on.worstCase + confirmOn + overrun
             case .use: ScriptAction.use.worstCase + confirmOn + overrun
             case .proxyOn, .proxyOff: ScriptAction.proxyOn.worstCase + confirmProxy + overrun
+            case .profiles: authorization + ScriptAction.profiles.worstCase + confirmOn + overrun
             case .off: authorization + ScriptAction.off.worstCase + confirmOff + overrun
+            case .addServer: authorization + ScriptAction.addServer.worstCase
+            case .removeServer: ScriptAction.removeServer.worstCase
             }
         }
     }
@@ -81,6 +85,13 @@ public final class BridgeHandler: Sendable {
             case .off:
                 let agreed = try authorize(request, cancellation)
                 return respond(.off, try change(.off, .off, cancellation, expected: .some(agreed)))
+            case .profiles:
+                let agreed = try authorize(request, cancellation)
+                return respond(.profiles, try change(.profiles, .profiles, profileMode: request.profileMode, cancellation, expected: .some(agreed)))
+            case .addServer:
+                let agreed = try authorize(request, cancellation)
+                return respond(.addServer, try change(.addServer, .addServer, config: request.config, cancellation, expected: .some(agreed)))
+            case .removeServer: return respond(.removeServer, try change(.removeServer, .removeServer, server: request.server, cancellation))
             }
         } catch let error as BridgeError {
             return BridgeResponse(command: request.command, failure: error.failure)
@@ -108,7 +119,7 @@ public final class BridgeHandler: Sendable {
         case .denied: throw BridgeError(.notAuthorized)
         case .rightMissing: throw BridgeError(.rightMissing)
         }
-        // Окно пароля прервать нельзя, поэтому уместность off проверяется после него.
+        // Окно пароля прервать нельзя, поэтому уместность команды проверяется после него.
         if cancellation.isCancelled() { throw BridgeError(.cancelled) }
         guard clock.elapsed() - started <= timing.authorization else { throw BridgeError(.authorizationExpired) }
         return generation
@@ -117,12 +128,13 @@ public final class BridgeHandler: Sendable {
     private func observe(_ action: ScriptAction, _ cancellation: Cancellation) throws -> ScriptResult {
         let before = state.withLock { $0.operating ? nil : $0.generation }
         guard let before else { throw BridgeError(.busy) }
-        let result = try script.run(action, server: nil, limit: nil, cancellation: cancellation, expected: nil)
+        let result = try script.run(action, server: nil, config: nil, profileMode: nil, limit: nil, cancellation: cancellation, expected: nil)
         guard state.withLock({ $0.generation == before }) else { throw BridgeError(.busy) }
         return result
     }
 
-    private func change(_ command: GuardCommand, _ action: ScriptAction, server: ServerName? = nil, _ cancellation: Cancellation,
+    private func change(_ command: GuardCommand, _ action: ScriptAction, server: ServerName? = nil, config: Data? = nil,
+                        profileMode: ProfileMode? = nil, _ cancellation: Cancellation,
                         expected: Generation?? = nil) throws -> ScriptResult {
         let allowed = state.withLock { state in
             if state.operating { return false }
@@ -133,13 +145,13 @@ public final class BridgeHandler: Sendable {
         guard allowed else { throw BridgeError(.busy) }
         defer { state.withLock { $0.operating = false } }
         let started = clock.elapsed()
-        let result = try script.run(action, server: server, limit: nil, cancellation: cancellation, expected: expected)
+        let result = try script.run(action, server: server, config: config, profileMode: profileMode, limit: nil, cancellation: cancellation, expected: expected)
         // Ненулевой код приложение и так покажет как ошибку вместе с выводом скрипта.
-        if result.exitCode == 0 { try confirm(command, server, since: started, cancellation) }
+        if result.exitCode == 0, command != .addServer, command != .removeServer { try confirm(command, server, profileMode, since: started, cancellation) }
         return result
     }
 
-    private func confirm(_ command: GuardCommand, _ server: ServerName?, since started: TimeInterval, _ cancellation: Cancellation) throws {
+    private func confirm(_ command: GuardCommand, _ server: ServerName?, _ profileMode: ProfileMode?, since started: TimeInterval, _ cancellation: Cancellation) throws {
         let deadline = clock.uptime() + timing.confirm(command)
         var firstAt: TimeInterval?
         while true {
@@ -147,11 +159,11 @@ public final class BridgeHandler: Sendable {
             let left = deadline - clock.uptime()
             guard left > 0 else { throw BridgeError(.unconfirmed) }
             // Сбой одной проверки ничего не доказывает: пробуем, пока есть время.
-            if let result = try? script.run(.status, server: nil, limit: left, cancellation: cancellation, expected: nil),
+            if let result = try? script.run(.status, server: nil, config: nil, profileMode: nil, limit: left, cancellation: cancellation, expected: nil),
                GuardStatus(parsing: result.output, exitCode: result.exitCode)
-                   .confirms(command, server: server, elapsed: clock.elapsed() - started) {
+                   .confirms(command, server: server, profileMode: profileMode, elapsed: clock.elapsed() - started) {
                 // Второе подтверждение нужно там, где служба перезапускалась.
-                if command != .on, command != .use { return }
+                if command != .on, command != .use, command != .profiles { return }
                 if let firstAt, clock.uptime() - firstAt >= timing.confirmGap { return }
                 firstAt = firstAt ?? clock.uptime()
             } else {

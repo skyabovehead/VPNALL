@@ -5,10 +5,10 @@ let package = Package(
     name: "VPNALL",
     platforms: [.macOS(.v14)],
     targets: [
-        // Без UI и без root: команды, протокол моста, разбор status, демо.
+        // Без UI и без root: команды, протокол моста, разбор status.
         .target(name: "GuardCore"),
         // Посредник, который входит на прокси владельца. Работает в приложении, без root.
-        .target(name: "ProxyRelay"),
+        .target(name: "ProxyRelay", dependencies: ["GuardCore"]),
         // Состояние экрана и SwiftUI.
         .target(name: "GuardUI", dependencies: ["GuardCore", "ProxyRelay"]),
         // Логика root-моста. Отдельно от UI, чтобы в процесс root не попадал AppKit.

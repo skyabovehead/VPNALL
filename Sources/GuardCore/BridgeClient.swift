@@ -36,16 +36,16 @@ public struct BridgeClient: GuardService {
         self.timeout = timeout
     }
 
-    public func send(_ command: GuardCommand, server: ServerName?) async throws -> BridgeResponse {
+    public func send(_ command: GuardCommand, server: ServerName?, config: Data?, profileMode: ProfileMode?) async throws -> BridgeResponse {
         // Чтение блокирует поток, поэтому уходит с пула Swift Concurrency.
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try exchange(command, server) })
+                continuation.resume(with: Result { try exchange(command, server, config, profileMode) })
             }
         }
     }
 
-    private func exchange(_ command: GuardCommand, _ server: ServerName?) throws -> BridgeResponse {
+    private func exchange(_ command: GuardCommand, _ server: ServerName?, _ config: Data?, _ profileMode: ProfileMode?) throws -> BridgeResponse {
         let deadline = MonotonicClock.uptime() + (timeout ?? command.timeout)
         do {
             let fd = try UnixSocket.open()
@@ -53,8 +53,8 @@ public struct BridgeClient: GuardService {
             try UnixSocket.withAddress(path) { connect(fd, $0, $1) }
             // Сначала убедиться, что на том конце root, и только потом что-либо отправлять.
             guard UnixSocket.peerUID(fd) == trustedUID else { throw GuardError.untrustedBridge }
-            let ticket = command.weakensProtection ? try AuthorizationTicket() : nil
-            guard let request = BridgeRequest(command: command, authorization: ticket?.externalForm, server: server)
+            let ticket = command.needsPassword ? try AuthorizationTicket() : nil
+            guard let request = BridgeRequest(command: command, authorization: ticket?.externalForm, server: server, config: config, profileMode: profileMode)
             else { throw GuardError.rejected(.badRequest) }
             return try withExtendedLifetime(ticket) {
                 let answer = try Self.converse(request.encoded(), fd, deadline)

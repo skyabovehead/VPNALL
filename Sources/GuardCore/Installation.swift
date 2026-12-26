@@ -15,8 +15,14 @@ public struct InstallationProbe: Sendable {
 
     private let exists: @Sendable (String) -> Bool
 
-    public init(exists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) {
+    public init(exists: @escaping @Sendable (String) -> Bool = InstallationProbe.isPresent) {
         self.exists = exists
+    }
+
+    /// Папка моста закрыта от обычного профиля. «Не пускают» не значит «не установлен»: о доступе скажет само соединение.
+    public static func isPresent(_ path: String) -> Bool {
+        var info = stat()
+        return stat(path, &info) == 0 || errno == EACCES || errno == EPERM
     }
 
     public var state: InstallationState {

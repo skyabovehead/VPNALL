@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GuardCore
 import Testing
@@ -15,14 +16,32 @@ import Testing
     @Test(arguments: ScriptAction.allCases)
     func passesOnlyFixedArguments(action: ScriptAction) throws {
         let result = try script("echo \"$#:$*\"; echo ошибка >&2; exit 3").run(action)
-        #expect(result == ScriptResult(exitCode: 3, output: (action == .use ? "2:use NL-FREE-12" : "1:\(action.rawValue)") + "\nошибка\n"))
+        #expect(result == ScriptResult(exitCode: 3, output: (action.needsServer ? "2:\(action.rawValue) NL-FREE-12" : action == .addServer ? "2:add-server -" : action == .profiles ? "3:profiles second family" : "1:\(action.rawValue)") + "\nошибка\n"))
     }
 
     @Test func serverGoesOnlyWithUse() throws {
         let script = try script("echo x")
         #expect(throws: BridgeError(.badRequest)) { try script.run(.use, server: nil) }
         #expect(throws: BridgeError(.badRequest)) { try script.run(.on, server: server) }
+        #expect(throws: BridgeError(.badRequest)) { try script.run(.removeServer) as ScriptResult }
+        #expect(throws: BridgeError(.badRequest)) { try script.run(.addServer, config: nil) }
+        #expect(throws: BridgeError(.badRequest)) { try script.run(.on, config: config) }
+        #expect(throws: BridgeError(.badRequest)) { try script.run(.profiles, profileMode: nil) }
+        #expect(throws: BridgeError(.badRequest)) { try script.run(.on, profileMode: .all) }
+        #expect(throws: BridgeError(.badRequest)) { try script.run(.profiles, profileMode: .second("home;id")) }
     }
+
+    /// Файлы идут только через stdin, целиком и без следа на диске. У остальных команд stdin пуст.
+    @Test func configGoesThroughStdin() throws {
+        let big = Data((0..<BridgeProtocol.maxConfigBytes).map { UInt8($0 % 251) })
+        let script = try script("/usr/bin/shasum; ls -A '\(directory.path)'")
+        let output = try script.run(.addServer, config: big).output
+        #expect(output.hasPrefix(SHA1(big)) && !output.contains(".output"))
+        #expect(try script.run(.status).output.hasPrefix(SHA1(Data())))
+        #expect(try script.run(.on).output.hasPrefix(SHA1(Data())))
+    }
+
+    private func SHA1(_ data: Data) -> String { Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 
     @Test func environmentIsClean() throws {
         let output = try script("/usr/bin/env").run(.status).output

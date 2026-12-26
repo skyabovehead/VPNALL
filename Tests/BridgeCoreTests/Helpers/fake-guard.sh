@@ -7,7 +7,11 @@
 set -u
 D=${0%/*}
 A=${1:-}
-case "$A" in use) [ $# = 2 ] ;; *) [ $# = 1 ] ;; esac || exit 2
+case "$A" in
+  profiles) case "$#:${2:-}" in 2:one|2:all|3:second) ;; *) exit 2 ;; esac ;;
+  use|add-server|remove-server) [ $# = 2 ] ;;
+  *) [ $# = 1 ] ;;
+esac || exit 2
 echo $$ >> "$D/pids"
 how=normal
 [ ! -f "$D/how.$A" ] || read -r how < "$D/how.$A"
@@ -43,6 +47,16 @@ esac
 case "$A" in
   on|off) echo "begin $A" >> "$D/log"; echo partial > "$D/state"; sleep 0.05; finish "$A"; echo "Готово: $A" ;;
   use) echo "begin use" >> "$D/log"; echo "$2" > "$D/server"; echo "end use" >> "$D/log" ;;
+  add-server) cat > "$D/added" ;;
+  remove-server) echo "$2" > "$D/removed" ;;
+  profiles)
+    {
+      echo "Вариант профилей: $2"
+      echo "Профиль с VPN: mac"
+      echo "Второй профиль: ${3:-не задан}"
+      echo "Прокси: выключен"
+      [ "$2" != second ] || echo "Быстрое переключение: выключено"
+    } > "$D/profiles" ;;
   proxy-on) echo включён > "$D/proxy" ;;
   proxy-off) echo выключен > "$D/proxy" ;;
   status|test)
@@ -51,6 +65,10 @@ case "$A" in
     [ "$state" = on ] || { main="ПЛОХО: служба local.vpn-guard НЕ загружена"; rc=1; }
     [ "$state" != off ] || watch="ПЛОХО: служба local.vpn-guard-watchdog НЕ загружена"
     echo "$main"; echo "$watch"
+    if [ -f "$D/profiles" ]; then
+      cat "$D/profiles"
+      [ "$state" != off ] || echo "ПЛОХО: режим неизвестен, основная служба не работает"
+    fi
     if [ "$state" = on ]; then
       echo "Режим: closed (запуск), обновлён 0 с назад"
       echo "Файрвол: включён, правила совпадают"; echo "Запрет проверен пробным пакетом 0 с назад"

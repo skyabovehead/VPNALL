@@ -15,6 +15,7 @@ cp "$BIN" "$APP/Contents/MacOS/VPNALL"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 cp Support/VPNALL.icns "$APP/Contents/Resources/VPNALL.icns"
 # Подпись без сертификата: хватает для запуска на этом же Mac.
-codesign --force --sign - "$APP"
+# runtime: чужая программа в том же профиле не подключится к процессу и не прочитает из его памяти пароль прокси.
+codesign --force --options runtime --sign - "$APP"
 codesign --verify --strict "$APP"
 echo "Готово: $APP"

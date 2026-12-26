@@ -1,12 +1,13 @@
 import Foundation
 import GuardCore
 
-/// Подкоманды vpn-guard.sh, которые мост вправе запускать. set-conf, add-server, remove-server, daemon и watchdog
-/// сюда намеренно не входят: файлы и ключи через мост не передаются.
+/// Подкоманды vpn-guard.sh, которые мост вправе запускать. set-conf, second-user, daemon и watchdog сюда намеренно не входят.
 public enum ScriptAction: String, CaseIterable, Sendable {
-    case status, test, on, off, use
+    case status, test, on, off, use, profiles
     case proxyOn = "proxy-on", proxyOff = "proxy-off"
+    case addServer = "add-server", removeServer = "remove-server"
 
+    var needsServer: Bool { self == .use || self == .removeServer }
     var changesState: Bool { self != .status && self != .test }
 
     /// Сколько мост ждёт ответа. status и test по истечении прерываются, on и off - нет.
@@ -14,9 +15,10 @@ public enum ScriptAction: String, CaseIterable, Sendable {
         switch self {
         case .status: 25
         case .test: 50
-        case .on, .use: 130
+        case .on, .use, .profiles: 130
         case .off: 270
         case .proxyOn, .proxyOff: 100
+        case .addServer, .removeServer: 40
         }
     }
 
@@ -50,15 +52,17 @@ public protocol GuardExecuting: Sendable {
     /// даже если вызов уже вернул `stillRunning`.
     /// `expected` - поколение, для которого дано согласие: если с тех пор была другая команда, бросает `stateChanged`.
     ///
-    /// `server` нужен только для use. Есть ли он в списке, проверяет сам скрипт.
-    func run(_ action: ScriptAction, server: ServerName?, limit: TimeInterval?, cancellation: Cancellation, expected: Generation??) throws -> ScriptResult
+    /// `server` нужен только для use и removeServer. Есть ли он в списке, проверяет сам скрипт.
+    /// `config` нужен только для addServer: скрипт читает его из stdin и проверяет сам.
+    func run(_ action: ScriptAction, server: ServerName?, config: Data?, profileMode: ProfileMode?, limit: TimeInterval?, cancellation: Cancellation, expected: Generation??) throws -> ScriptResult
     func generation() -> Generation?
     /// Идёт чья-то команда, в том числе запущенная из терминала или прежним мостом.
     func isBusy() -> Bool
     func journal() throws -> String
 }
 
-/// Запускает установленный vpn-guard.sh. Путь - константа. Из запроса сюда приходит только элемент enum и, для use, проверенный `ServerName`.
+/// Запускает установленный vpn-guard.sh. Путь - константа. Из запроса в аргументы попадает только элемент enum и проверенные `ServerName` или `ProfileMode`,
+/// файлы WireGuard идут через stdin.
 public struct GuardScript: GuardExecuting {
     public static let path = "/Library/Application Support/vpn-guard/vpn-guard.sh"
     public static let logs = ["/var/log/vpn-guard.log", "/var/log/vpn-guard-watchdog.log"]
@@ -107,27 +111,29 @@ public struct GuardScript: GuardExecuting {
     public func isBusy() -> Bool { (try? OperationLock(path: lockPath).isFree()) == false }
     public func generation() -> Generation? { OperationLock(path: lockPath).generation() }
 
-    public func run(_ action: ScriptAction, server: ServerName? = nil, limit: TimeInterval? = nil, cancellation: Cancellation = .never,
+    public func run(_ action: ScriptAction, server: ServerName? = nil, config: Data? = nil, profileMode: ProfileMode? = nil, limit: TimeInterval? = nil, cancellation: Cancellation = .never,
                     expected: Generation?? = nil) throws -> ScriptResult {
         switch check(path) {
         case .trusted: break
         case .missing: throw BridgeError(.guardMissing)
         case .unsafe: throw BridgeError(.guardUnsafe)
         }
-        guard (action == .use) == (server != nil) else { throw BridgeError(.badRequest) }
+        guard action.needsServer == (server != nil), (action == .addServer) == (config != nil),
+              (action == .profiles) == (profileMode != nil), profileMode?.isValid != false else { throw BridgeError(.badRequest) }
         let full = timeout ?? action.timeout, limit = min(limit ?? full, full)
         do {
             return action.changesState
-                ? try change(action, server, limit, cancellation, expected)
+                ? try change(action, server, config, profileMode, limit, cancellation, expected)
                 : try observe(action, limit, cancellation)
         } catch is UnixSocket.Failure {
             throw BridgeError(.internalError)
         }
     }
 
-    private func start(_ action: ScriptAction, _ server: ServerName?, inherited: Int32?) throws -> ProcessGroup {
-        try ProcessGroup(["/bin/bash", path, action.rawValue] + (server.map { [$0.text] } ?? []), environment: ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"],
-                         scratch: scratch, outputLimit: Self.outputLimit, inherited: inherited, signal: signal)
+    private func start(_ action: ScriptAction, _ server: ServerName?, _ config: Data? = nil, _ profileMode: ProfileMode? = nil, inherited: Int32?) throws -> ProcessGroup {
+        let arguments = profileMode?.arguments ?? server.map { [$0.text] } ?? config.map { _ in ["-"] } ?? []
+        return try ProcessGroup(["/bin/bash", path, action.rawValue] + arguments, environment: ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"],
+                         input: config, scratch: scratch, outputLimit: Self.outputLimit, inherited: inherited, signal: signal)
     }
 
     /// Ничего не меняет, поэтому прерывать можно в любой момент.
@@ -149,7 +155,7 @@ public struct GuardScript: GuardExecuting {
         return ScriptResult(exitCode: code, output: group.text())
     }
 
-    private func change(_ action: ScriptAction, _ server: ServerName?, _ limit: TimeInterval, _ cancellation: Cancellation,
+    private func change(_ action: ScriptAction, _ server: ServerName?, _ config: Data?, _ profileMode: ProfileMode?, _ limit: TimeInterval, _ cancellation: Cancellation,
                         _ expected: Generation??) throws -> ScriptResult {
         let lock = OperationLock(path: lockPath)
         guard let held = try lock.acquire() else { throw BridgeError(.busy) }
@@ -159,7 +165,7 @@ public struct GuardScript: GuardExecuting {
             if let expected, !matches(lock, held, expected) { throw BridgeError(.stateChanged) }
             if cancellation.isCancelled() { throw BridgeError(.cancelled) }
             try OperationLock.mark(held)
-            group = try start(action, server, inherited: held)
+            group = try start(action, server, config, profileMode, inherited: held)
         } catch {
             close(held)
             throw error

@@ -1,5 +1,8 @@
 Служба local.vpn-guard: загружена
 Служба local.vpn-guard-watchdog: загружена
+Профиль с VPN: mac
+Второй профиль: family
+Вариант профилей: second
 Прокси: выключен
 На экране: family
 mac: ещё работает - Finder (640), node (y) (711)

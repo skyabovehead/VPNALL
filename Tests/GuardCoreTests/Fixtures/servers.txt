@@ -1,5 +1,8 @@
 Служба local.vpn-guard: загружена
 Служба local.vpn-guard-watchdog: загружена
+Профиль с VPN: mac
+Второй профиль: family
+Вариант профилей: second
 Сервер VPN: US-MA-301
 Можно выбрать: JP-FREE-5 NL-FREE-12
 Прокси: включён

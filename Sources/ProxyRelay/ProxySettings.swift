@@ -1,12 +1,12 @@
 import Foundation
 
-/// Прокси владельца. Целиком, вместе с паролем, лежит только в Связке ключей.
+/// Прокси, к которому можно подключиться: вместе с паролем.
 public struct ProxySettings: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, CaseIterable, Sendable {
         case http, socks5
         public var title: String { self == .http ? "HTTP" : "SOCKS5" }
     }
-    public enum Problem: Error, Equatable, Sendable { case host, port, login }
+    public enum Problem: Error, Equatable, Sendable { case host, port, login, secure }
 
     public let kind: Kind
     public let host: String
@@ -17,6 +17,8 @@ public struct ProxySettings: Codable, Equatable, Sendable {
     /// Значения попадают в заголовок HTTP и в кадр SOCKS5, поэтому здесь отсекается всё, что могло бы их испортить.
     public init(kind: Kind, host: String, port: String, user: String, password: String) throws(Problem) {
         let host = host.trimmingCharacters(in: .whitespaces), port = port.trimmingCharacters(in: .whitespaces)
+        // Входа на прокси по TLS здесь нет, а без него пароль ушёл бы открытым, хотя адрес обещает обратное.
+        guard !host.lowercased().hasPrefix("https://") else { throw .secure }
         guard (1...253).contains(host.utf8.count), host.utf8.allSatisfy(Self.isHostByte), !host.hasPrefix("-"), !host.hasPrefix(".") else { throw .host }
         guard port.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let number = UInt16(port), number > 0 else { throw .port }
         let isClean = { (text: String) in text.utf8.count <= 255 && text.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F } }
@@ -38,9 +40,11 @@ public struct ProxySettings: Codable, Equatable, Sendable {
 public struct ProxyDraft: Equatable, Sendable {
     public var kind = ProxySettings.Kind.http
     public var host = "", port = "", user = "", password = ""
+    public var remembersPassword = false
     public init() {}
-    public init(_ settings: ProxySettings) {
-        (kind, host, port, user, password) = (settings.kind, settings.host, String(settings.port), settings.user, settings.password)
+    public init(_ proxy: SavedProxy) {
+        (kind, host, port, user, password) = (proxy.kind, proxy.host, String(proxy.port), proxy.user, proxy.password ?? "")
+        remembersPassword = proxy.remembersPassword
     }
 
     public func settings() throws(ProxySettings.Problem) -> ProxySettings {
@@ -54,7 +58,7 @@ public struct ProxyDraft: Equatable, Sendable {
         var found = self
         if let scheme = text.range(of: "://") {
             switch text[..<scheme.lowerBound].lowercased() {
-            case "http", "https": found.kind = .http
+            case "http": found.kind = .http
             case "socks5", "socks5h", "socks": found.kind = .socks5
             default: return
             }

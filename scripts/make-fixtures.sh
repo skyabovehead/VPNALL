@@ -22,9 +22,9 @@ mkdir -p "$BASE" "$RUN"
 need_root() { :; }
 now() { echo 1767225600; }
 # MAIN_UP и WATCH_UP: 1 - загружена, 0 - нет, ? - launchd не ответил. AUTO: 0 - автозапуск включён, 1 - отключён.
-service_loaded() { local v=$WATCH_UP; [ "$1" != "$LABEL" ] || v=$MAIN_UP; case "$v" in 1) return 0 ;; 0) return 1 ;; *) return 2 ;; esac; }
+service_loaded() { local v=$WATCH_UP; JOB_STATE=running; JOB_PID=1; [ "$1" != "$LABEL" ] || v=$MAIN_UP; case "$v" in 1) return 0 ;; 0) JOB_STATE=; JOB_PID=; return 1 ;; *) return 2 ;; esac; }
 autostart() { return "$AUTO"; }
-load_settings() { GUARD_USER=mac; OPEN_USER=family; [ "$SETTINGS_OK" = 1 ] || { log "ОШИБКА: нет файла настроек $SETTINGS_NAME"; return 1; }; }
+load_settings() { GUARD_USER=mac; OPEN_USER=$SECOND; [ "$SETTINGS_OK" = 1 ] || { log "ОШИБКА: нет файла настроек $SETTINGS_NAME"; return 1; }; }
 SETTINGS_NAME='/Library/Application Support/vpn-guard/settings'
 load_conf() { :; }
 console_user() { echo "$SCREEN"; }
@@ -34,12 +34,13 @@ pf_enabled() { [ "$PF" = 1 ]; }
 pf_main() { echo first; }
 rules_intact() { :; }
 detect_phys() { :; }
+anchor_rules() { [ -z "$RULES" ] || echo "$RULES"; }
 tunnel_ok() { [ "$TUN" = 1 ] || { WHY="сервер VPN молчит 200 с"; return 1; }; }
 tun_name() { echo utun9; }
 proxy_state() { echo "$PX"; }
 
 reset() {
-  MAIN_UP=1; WATCH_UP=1; AUTO=0; SETTINGS_OK=1; SCREEN=mac; SESS=present; FUS=0; PF=1; TUN=1; PX=off
+  MAIN_UP=1; WATCH_UP=1; AUTO=0; SETTINGS_OK=1; SCREEN=mac; SESS=present; FUS=0; PF=1; TUN=1; PX=off; SECOND=family; ALL_USERS=; OPEN_GONE=; RULES=
   rm -f "$RUN"/* "$BASE"/*
   verified 1
 }
@@ -55,6 +56,8 @@ reset; state open 'обычный интернет для family'; SCREEN=family
 reset; state failed 'pf не включается. Сеть закрыта запасным барьером'; PF=0; rm -f "$RUN/verified"; printf 'Wi-Fi\nUSB 10/100 LAN\n' > "$NETFILE"; save failed
 reset; MAIN_UP=0; WATCH_UP=0; AUTO=1; rm -f "$RUN/verified"; save off
 reset; MAIN_UP=0; WATCH_UP=0; rm -f "$RUN/verified"; save off-will-return
+reset; MAIN_UP=0; WATCH_UP=0; AUTO=1; RULES='block drop all'; rm -f "$RUN/verified"; save off-unfinished
+reset; state closed 'настройка профилей не завершена, повтори profiles'; : > "$SETTINGS.new"; save profiles-unfinished
 reset; state tunnel 'VPN через utun9'; AUTO=1; save no-autostart
 reset; state tunnel 'VPN через utun9'; MAIN_UP='?'; save launchd-silent
 reset; MAIN_UP='?'; WATCH_UP='?'; rm -f "$RUN/verified"; save launchd-silent-off
@@ -63,5 +66,10 @@ reset; state closed 'запуск' 500; save stale
 reset; state closed 'запуск'; PF=0; save firewall-off
 reset; state tunnel 'VPN через utun9'; echo $(( $(now) + 600 )) > "$TRIAL"; save trial
 reset; state tunnel 'VPN через utun9'; printf '[Peer]\n# US-MA#301\n' > "$CONF"; mkdir "$SERVERS"
-PX=on; for name in JP-FREE-5 NL-FREE-12 US-MA-301; do : > "$SERVERS/$name.conf"; done; save servers; rm -r "$SERVERS"
+PX=on; for name in JP-FREE-5 NL-FREE-12; do : > "$SERVERS/$name.conf"; done; cp "$CONF" "$SERVERS/US-MA-301.conf"; save servers
+echo >> "$SERVERS/US-MA-301.conf"; save server-new-file; rm -r "$SERVERS"
+reset; state tunnel 'VPN через utun9'; SECOND=; FUS=1; save single
+reset; state tunnel 'VPN через utun9'; SECOND=; ALL_USERS=1; SCREEN=guest; FUS=1; save all
+reset; state closed 'пробный срок вышел: on - оставить защиту, off - снять'; SECOND=; ALL_USERS=1; SCREEN=family; echo 1 > "$TRIAL"; save all-expired
+reset; state tunnel 'VPN через utun9'; OPEN_GONE=1; save second-gone
 reset; SETTINGS_OK=0; SESS=unknown; state closed 'настройки не прочитаны'; save bad-settings

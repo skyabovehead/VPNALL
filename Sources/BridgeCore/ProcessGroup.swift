@@ -33,14 +33,14 @@ final class ProcessGroup: @unchecked Sendable {
     private let outputLimit: Int
     private let signal: @Sendable (pid_t, Int32) -> Void
 
-    /// `inherited` достаётся программе и всем её потомкам под номером 3. `scratch` - папка для файла вывода.
-    init(_ arguments: [String], environment: [String], scratch: String, outputLimit: Int, inherited: Int32? = nil,
+    /// `inherited` достаётся программе и всем её потомкам под номером 3. `scratch` - папка для файлов ввода и вывода.
+    /// `input` программа читает из stdin; без него там /dev/null.
+    init(_ arguments: [String], environment: [String], input: Data? = nil, scratch: String, outputLimit: Int, inherited: Int32? = nil,
          signal: @escaping @Sendable (pid_t, Int32) -> Void = { kill($0, $1) }) throws {
-        var template = Array((scratch + "/.output.XXXXXX").utf8CString)
-        let file = mkostemp(&template, O_APPEND | O_CLOEXEC)
-        guard file >= 0 else { throw UnixSocket.Failure() }
-        unlink(template)
-        do { leader = try Self.spawn(arguments, environment, output: file, inherited: inherited) } catch {
+        let source = try input.map { try Self.inputFile($0, scratch) }
+        defer { if let source { close(source) } }
+        let file = try Self.namelessFile(scratch, O_APPEND)
+        do { leader = try Self.spawn(arguments, environment, input: source, output: file, inherited: inherited) } catch {
             close(file)
             throw error
         }
@@ -50,6 +50,28 @@ final class ProcessGroup: @unchecked Sendable {
     }
 
     deinit { close(output) }
+
+    /// Имя удаляется сразу, права 0600: содержимое видит только мост и его программа.
+    private static func namelessFile(_ scratch: String, _ flags: Int32) throws -> Int32 {
+        var template = Array((scratch + "/.output.XXXXXX").utf8CString)
+        let file = mkostemp(&template, flags | O_CLOEXEC)
+        guard file >= 0 else { throw UnixSocket.Failure() }
+        // Файл с именем остался бы на диске вместе с ключами.
+        guard unlink(template) == 0 else {
+            let failure = UnixSocket.Failure()
+            close(file)
+            throw failure
+        }
+        return file
+    }
+
+    /// Файл, а не канал: канал меньше самого большого запроса, и запись в него ждала бы читателя.
+    private static func inputFile(_ data: Data, _ scratch: String) throws -> Int32 {
+        let file = try namelessFile(scratch, 0)
+        let written = data.withUnsafeBytes { pwrite(file, $0.baseAddress, $0.count, 0) }
+        guard written == data.count else { close(file); throw UnixSocket.Failure(code: written < 0 ? errno : ENOSPC) }
+        return file
+    }
 
     /// Ждёт выхода программы, но не трогает её: что делать по сроку или отмене, решает вызывающий.
     func wait(until deadline: TimeInterval, clock: BridgeClock, cancellation: Cancellation) -> End? {
@@ -93,7 +115,7 @@ final class ProcessGroup: @unchecked Sendable {
         if fstat(output, &info) == 0, info.st_size > off_t(outputLimit) * 4 { ftruncate(output, off_t(outputLimit)) }
     }
 
-    private static func spawn(_ arguments: [String], _ environment: [String], output: Int32, inherited: Int32?) throws -> pid_t {
+    private static func spawn(_ arguments: [String], _ environment: [String], input: Int32?, output: Int32, inherited: Int32?) throws -> pid_t {
         func check(_ code: Int32) throws { if code != 0 { throw UnixSocket.Failure(code: code) } }
         var attributes: posix_spawnattr_t?, actions: posix_spawn_file_actions_t?
         try check(posix_spawnattr_init(&attributes))
@@ -117,13 +139,17 @@ final class ProcessGroup: @unchecked Sendable {
         let source = fcntl(output, F_DUPFD_CLOEXEC, 10)
         guard source >= 0 else { throw UnixSocket.Failure() }
         defer { close(source) }
-        let extra = try inherited.map { fd in
+        func copy(_ fd: Int32) throws -> Int32 {
             let copy = fcntl(fd, F_DUPFD_CLOEXEC, 10)
             guard copy >= 0 else { throw UnixSocket.Failure() }
             return copy
         }
+        let extra = try inherited.map(copy)
         defer { if let extra { close(extra) } }
-        try check(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0))
+        let stdin = try input.map(copy)
+        defer { if let stdin { close(stdin) } }
+        if let stdin { try check(posix_spawn_file_actions_adddup2(&actions, stdin, 0)) }
+        else { try check(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)) }
         try check(posix_spawn_file_actions_adddup2(&actions, source, 1))
         try check(posix_spawn_file_actions_adddup2(&actions, source, 2))
         if let extra { try check(posix_spawn_file_actions_adddup2(&actions, extra, 3)) }

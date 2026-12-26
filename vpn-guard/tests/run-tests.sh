@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 [ "$(id -u)" != 0 ] || { echo "Запускай без sudo"; exit 1; }
 # Порядок запуска: долгие части первыми. Печатаются они по мере готовности.
 STATUS_PARTS="testhang statushang1 statushang2 statushang3 statusall statusend"
-PARTS="$STATUS_PARTS start setup servers proxy procs stale flow2 flow1 lock switch hang2 txn hang1 broken barrier crash1 crash2 crash3 trial service rollback logic cleanup static"
+PARTS="$STATUS_PARTS start unsure keep setup servers second proxy profiles flow2 flow3 flow4 allusers procs stale flow1 lock switch hang2 txn hang1 broken barrier crash1 crash2 crash3 trial service rollback logic cleanup static"
 # Больше не запускать: предел одной команды в тестах 1 с, и под полной нагрузкой исправная команда в него не уложится.
 SLOTS=11
 
@@ -112,8 +112,8 @@ BASE='$T/base'; set_paths; RUN='$T/run'; LOG='$T/log'; WATCH_LOG='$T/watch.log';
 LOG_TO_FILE=1; HANDSHAKE_WAIT=1; TMO=1; NET_TMO=1
 WAIT_STEP=0.1; CONFIRM_GAP=1; START_MAX=8; LOCKF=/usr/bin/lockf
 PFCTL='$T/m/pfctl'; STAT='$T/m/stat'; LAUNCHCTL='$T/m/launchctl'; WHO='$T/m/who'; PS='$T/m/ps'; ID='$T/m/id'
-IFCONFIG='$T/m/ifconfig'; ROUTE='$T/m/route'; SCUTIL='$T/m/scutil'; NETSETUP='$T/m/networksetup'; PING='$T/m/ping'; DEFAULTS='$T/m/defaults'
-export WGGO
+IFCONFIG='$T/m/ifconfig'; ROUTE='$T/m/route'; SCUTIL='$T/m/scutil'; NETSETUP='$T/m/networksetup'; PING='$T/m/ping'; DEFAULTS='$T/m/defaults'; NC='$T/m/nc'
+export WGGO GUARD_SH=\$\$
 M
 # killat: перед N-м изменяющим вызовом убить команду, номер которой лежит в victim. Так проверяется обрыв в каждой точке.
 cat > "$T/m/killer" <<'M'
@@ -123,7 +123,7 @@ case "${0##*/} $*" in
     [ "$n" != "$(cat "$S/killat")" ] || { kill -KILL "$(cat "$S/victim")"; exit 1; } ;;
 esac
 M
-mk() { { echo '#!/bin/bash'; echo "[ ! -f \"\$S/hang.$1\" ] || exec sleep 60"; echo '[ ! -f "$S/killat" ] || . "$S/../m/killer"'; cat; } > "$T/m/$1"; chmod +x "$T/m/$1"; }
+mk() { { echo '#!/bin/bash'; echo "[ ! -f \"\$S/hang.$1\" ] || exec sleep 60"; echo 'ulimit -S -f unlimited'; echo '[ ! -f "$S/killat" ] || . "$S/../m/killer"'; cat; } > "$T/m/$1"; chmod +x "$T/m/$1"; }
 
 # --- уборка за частями: этот же скрипт запускается ещё раз и получает «неубираемые» процессы ---
 # Скрытая часть leftovers оставляет всё, что может пережить обычную уборку, и либо выходит, либо ждёт вечно.
@@ -191,19 +191,21 @@ fi
 mk pfctl <<'M'
 echo "pfctl $*" >> "$S/calls"
 case " $* " in
-  *" -nf "*) [ ! -f "$S/pf.badsyntax" ] ;;
+  *" -nf "*) cat >/dev/null; [ ! -f "$S/pf.badsyntax" ] ;;
   *" -f /etc/pf.conf "*) touch "$S/pf.main" ;;
-  *" -a "*" -f "*) [ ! -f "$S/pf.failload" ] || { echo "load failed" >&2; exit 1; }; for f; do :; done; cp "$f" "$S/pf.rules"; rm -f "$S"/count.* ;;
-  *" -a "*" -F rules "*) : > "$S/pf.rules" ;;
-  *" -a "*" -sr "*) [ ! -f "$S/pf.noanchor" ] || [ -s "$S/pf.rules" ] || { echo "pfctl: Anchor does not exist." >&2; exit 1; }; cat "$S/pf.rules" ;;
+  *" -a "*" -f "*) [ ! -f "$S/pf.failload" ] || { echo "load failed" >&2; exit 1; }; [ "${!#}" = - ] || exit 9; cat > "$S/pf.rules"; rm -f "$S"/count.* ;;
+  *" -a "*" -F rules "*) [ ! -f "$S/pf.failrules" ] || { echo busy >&2; exit 1; }; : > "$S/pf.rules" ;;
+  *" -a "*" -sr "*) [ ! -f "$S/pf.noread" ] || { echo "pfctl: /dev/pf: Permission denied" >&2; exit 1; }
+    [ ! -f "$S/pf.noanchor" ] || [ -s "$S/pf.rules" ] || { echo "pfctl: Anchor does not exist." >&2; exit 1; }; cat "$S/pf.rules" ;;
   *" -a "*" -vsr "*) n=0; all=$(grep -c . "$S/pf.rules"); while IFS= read -r l; do n=$((n+1)); c=0
       [ "$n" = 1 ] && c=$(cat "$S/count.first" 2>/dev/null || echo 0); [ "$n" = "$all" ] && c=$(cat "$S/count.last" 2>/dev/null || echo 0)
       printf '%s\n  [ Evaluations: 9         Packets: %-8s  Bytes: 0           States: 0     ]\n' "$l" "$c"; done < "$S/pf.rules" ;;
   *" -F states "*) [ ! -f "$S/pf.failflush" ] ;;
   *" -s info "*) if [ -f "$S/pf.on" ]; then echo "Status: Enabled"; else echo "Status: Disabled"; fi ;;
   *" -sr "*) echo 'scrub-anchor "com.apple/*" all fragment reassemble'; [ ! -f "$S/pf.alien" ] || echo 'pass quick all'; [ ! -f "$S/pf.main" ] || echo 'anchor "com.apple/*" all' ;;
+  *" -s References "*) echo "TOKENS:"; [ -f "$S/pf.lost" ] || echo "1 vpn-guard 777 0 days 00:01" ;;
   *" -E "*) [ ! -f "$S/pf.failenable" ] || exit 1; touch "$S/pf.on"; echo "Token : 777" >&2 ;;
-  *" -X 777 "*) rm -f "$S/pf.on" ;;
+  *" -X 777 "*) [ ! -f "$S/pf.failtoken" ] || { echo busy >&2; exit 1; }; rm -f "$S/pf.on" ;;
   *) echo "нежданный pfctl $*" >&2; exit 9 ;;
 esac
 M
@@ -214,6 +216,8 @@ for d; do :; done
 bump() { echo $(( $(cat "$S/count.$1" 2>/dev/null || echo 0) + 1 )) > "$S/count.$1"; }
 works() { [ -f "$S/pf.on" ] && [ -f "$S/pf.main" ] && [ ! -f "$S/pf.ignored" ]; }
 if [ "$d" = 127.77.77.77 ]; then if works && grep -q 'to 127.77.77.77' "$S/pf.rules"; then bump first; fi; exit 2; fi
+[ ! -f "$S/ping.drop" ] || { touch "$S/nonet"; exit 2; }   # Wi-Fi пропал посреди проверки
+[ "$d" != 169.254.7.7 ] || exit 0   # свой адрес: пакет наружу не выходит
 if works && [ ! -f "$S/pf.skip_en0" ] && [ "$(tail -1 "$S/pf.rules")" = 'block return out quick all' ]; then bump last; exit 2; fi
 exit 0
 M
@@ -225,13 +229,17 @@ case "$1" in
       case "$name" in ProtonVPN) echo '(Hardware Port: ch.protonvpn.mac, Device: )' ;; *) echo "(Hardware Port: $name, Device: en$n)" ;; esac; echo; done < "$S/services" ;;
   # Прокси службы: файл px.<вид>.<служба> с адресом и портом, если включён.
   -getwebproxy|-getsecurewebproxy) k=${1#-get}; k=${k%proxy}; [ ! -f "$S/px.noread" ] || { echo "error"; exit 0; }
-    read -r h p < "$S/px.$k.${2//\//_}" 2>/dev/null && e=Yes || e=No; printf 'Enabled: %s\nServer: %s\nPort: %s\nAuthenticated Proxy Enabled: 0\n' "$e" "$h" "${p:-0}" ;;
+    read -r h p < "$S/px.$k.${2//\//_}" 2>/dev/null && e=Yes || e=No; printf 'Enabled: %s\nServer: %s\nPort: %s\nAuthenticated Proxy Enabled: 0\n' "$e" "$h" "${p:-0}"; [ ! -f "$S/px.code" ] || exit 1 ;;
   -setwebproxystate|-setsecurewebproxystate) [ ! -f "$S/px.stuck" ] || exit 0; k=${1#-set}; k=${k%proxystate}; [ "$3" = off ] || exit 9; rm -f "$S/px.$k.${2//\//_}" ;;
   -setwebproxy|-setsecurewebproxy) [ ! -f "$S/px.fail" ] || { echo "denied" >&2; exit 1; }; k=${1#-set}; k=${k%proxy}; echo "$3 $4" > "$S/px.$k.${2//\//_}" ;;
   -setnetworkserviceenabled) [ ! -f "$S/net.fail" ] || { echo "denied" >&2; exit 1; }
     grep -Eq "^(on|off) $2\$" "$S/services" || exit 4; sed -i '' -E "s|^(on\|off) $2\$|$3 $2|" "$S/services" ;;
   *) exit 9 ;;
 esac
+M
+mk nc <<'M'
+echo "nc $*" >> "$S/calls"
+[ ! -f "$S/relay.dead" ]
 M
 mk ifconfig <<'M'
 echo "ifconfig $*" >> "$S/calls"
@@ -243,10 +251,20 @@ case "$*" in
 esac
 M
 mk stat <<'M'
+if [ "${2:-}" = '%u:%Su' ]; then cat "$S/owner"; exit; fi
 case "$*" in *"/dev/console") cat "$S/console" ;; *) exec /usr/bin/stat "$@" ;; esac
 M
 mk defaults <<'M'
+echo "defaults $*" >> "$S/calls"
+if [ "$1" = write ]; then
+  [ "$*" = "write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool false" ] || exit 8
+  [ ! -f "$S/fus.deny" ] || exit 1
+  [ -f "$S/fus.ignore" ] || echo 0 > "$S/fus"
+  [ ! -f "$S/fus.kill" ] || kill -KILL "$(cat "$S/victim")"
+  exit 0
+fi
 cat "$S/fus" 2>/dev/null
+[ ! -f "$S/fus.fail" ] || exit 1
 M
 # Служба, запущенная подставным launchd: основная обновляет state, сторож просто живёт.
 cat > "$T/m/job" <<'M'
@@ -262,6 +280,11 @@ M
 chmod +x "$T/m/job"
 mk launchctl <<'M'
 echo "launchctl $*" >> "$S/calls"
+# Раздел вышедшего профиля: закрывается сразу, не закрывается (agents.stay) или launchd отвечает ошибкой (agents.fail).
+if [ "$1 ${2:-}" = "bootout user/502" ]; then
+  [ ! -f "$S/agents.fail" ] || { echo "Boot-out failed: 5" >&2; exit 5; }
+  [ -f "$S/agents.stay" ] || echo none > "$S/session"; exit 36
+fi
 # Папка jobs включает launchd с памятью: загруженные службы, автозапуск, медленная выгрузка.
 if [ -d "$S/jobs" ]; then
   n=${2:-}; n=${n#system/}; j="$S/jobs/$n"
@@ -270,10 +293,11 @@ if [ -d "$S/jobs" ]; then
       [ ! -f "$S/lc.hang" ] || exec sleep 60
       [ ! -f "$S/lc.code" ] || exit "$(cat "$S/lc.code")"
       [ -f "$j" ] || exit 113
+      [ ! -f "$S/lc.waiting" ] || { printf 'system/%s = {\n\tstate = not running\n}\n' "$n"; exit 0; }
       printf 'system/%s = {\n\tactive count = 1\n\tstate = running\n\n\tpid = %s\n}\n' "$n" "$(cat "$j")"; exit 0 ;;
     print-disabled*) echo 'disabled services = {'; for f in "$S"/disabled.*; do [ -f "$f" ] && printf '\t"%s" => disabled\n' "${f#"$S"/disabled.}"; done; echo '}'; exit 0 ;;
     disable*) [ ! -f "$S/fail.disable.$n" ] || { echo denied >&2; exit 1; }; touch "$S/disabled.$n"; exit 0 ;;
-    enable*) rm -f "$S/disabled.$n"; exit 0 ;;
+    enable*) [ ! -f "$S/fail.enable.$n" ] || { echo denied >&2; exit 1; }; rm -f "$S/disabled.$n"; exit 0 ;;
     bootout*)
       [ -f "$j" ] || exit 3
       [ ! -f "$S/fail.bootout.$n" ] || exit 5
@@ -292,6 +316,7 @@ if [ -d "$S/jobs" ]; then
       n=${3#system/}; j="$S/jobs/$n"
       [ -f "$j" ] || exit 3
       [ ! -f "$S/fail.kill.$n" ] || exit 0
+      [ ! -f "$S/deny.kill" ] || { echo denied >&2; exit 1; }
       kill -KILL "$(cat "$j")"; [ "$n" != local.vpn-guard ] || rm -f "$S/../run/state"
       "$S/../m/job" "$n" </dev/null >/dev/null 2>&1 3>&- &
       echo $! > "$j"; exit 0 ;;
@@ -302,42 +327,65 @@ case "$1 ${2:-}" in
   "print gui/"*) ;;
   *) exit 0 ;;
 esac
+[ ! -f "$S/gui.code" ] || { echo "Could not find domain for user gui: 502" >&2; exit "$(cat "$S/gui.code")"; }
 case "$(cat "$S/session")" in
-  gui|guionly) echo "gui = {"; exit 0 ;;
+  gui|guionly|agents+gui) echo "gui = {"; exit 0 ;;
   error) echo "Could not print domain: 1: Operation not permitted" >&2; exit 1 ;;
   *) echo "Could not find domain for user gui: 502" >&2; exit 112 ;;
 esac
 M
 mk who <<'M'
+[ ! -f "$S/who.bad" ] || { cat "$S/who.bad"; exit 0; }
 echo "family console Dec 24 00:00"
-[ "$(cat "$S/session")" != who ] || echo "mac ttys001 Dec 24 00:00"
+case "$(cat "$S/session")" in who|agents+who) echo "mac ttys001 Dec 24 00:00" ;; esac
 M
 mk ps <<'M'
 case "$*" in
   '-axo pid=,comm=') echo "    1 /sbin/launchd"; for p in $(cat "$S/wgpids" 2>/dev/null); do if kill -0 "$p" 2>/dev/null; then echo "$p $WGGO"; fi; done; exit 0 ;;
 esac
+case "$(cat "$S/ps.bad" 2>/dev/null)" in junk) echo "непонятно"; exit 0 ;; short) echo "    0   501   426 /System/x/loginwindow"; exit 0 ;; torn) echo "  502" ;; esac
+[ ! -f "$S/ps.late" ] || { n=$(cat "$S/ps.late"); echo $((n-1)) > "$S/ps.late"; [ "$n" -gt 0 ] || echo "  502   502   930 /usr/libexec/late"; }
+[ "$(cat "$S/ps.bad" 2>/dev/null)" = self ] || echo "    0     0 $GUARD_SH /bin/bash"
 echo "    0     0     1 /sbin/launchd"
 echo "    0   501   426 /System/x/loginwindow"
+[ ! -f "$S/ps.noname" ] || echo "  501   501   427  "
+case "$(cat "$S/session")" in
+  agents*) echo "  502   502   920 /usr/sbin/cfprefsd"; echo "  502   502   921 /System/Library/Frameworks/Contacts.framework/Support/contactsd"
+    echo "  502   502   922 /Library/Apple/System/Library/PrivateFrameworks/x.xpc/Contents/MacOS/remotepairingd" ;;
+esac
 case "$(cat "$S/session")" in
   gui) echo "    0   502   900 /System/x/loginwindow"; echo "  502   502   901 /Applications/My App.app/Contents/MacOS/My App" ;;
   nohup) echo "  502   502   910 /usr/bin/nohup" ;;
   evil) printf '  502   502   913 /tmp/x\r\033[2J\302\205\342\200\250ПЛОХО: a\n' ;;
   sftp) echo "  502   502   911 /usr/libexec/sftp-server" ;;
   ruid) echo "  502     0   912 /usr/bin/sudo" ;;
+  agents+app) echo "  502   502   923 /Applications/Sync.app/Contents/MacOS/Sync" ;;
+  agents+terminal) echo "  502   502   923 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal" ;;
+  agents+finder) echo "  502   502   923 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder" ;;
+  agents+sbin) echo "  502   502   923 /usr/sbin/tcpdump" ;;
+  agents+tmux) echo "  502   502   923 tmux" ;;
+  agents+sshd) echo "  502   502   923 /usr/libexec/sshd-session" ;;
+  agents+sftp) echo "  502   502   923 /usr/libexec/sftp-server" ;;
+  agents+euid) echo "    0   502   923 /usr/libexec/x" ;;
   euid) echo "    0   502   913 /opt/helper" ;;
+  newuid) echo "  505   505   950 /opt/tool" ;;
+  noname) echo "  502   502   951  " ;;
 esac
 M
 mk id <<'M'
 [ "$#" -eq 1 ] || [ ! -f "$S/hang.account" ] || exec sleep 60
-case "$1 $2" in '-u ') echo 0 ;; *' mac') echo 502 ;; *' family') echo 501 ;; *' root') echo 0 ;; *) echo "no such user" >&2; exit 1 ;; esac
+case "$1 $2" in '-un 500') echo guest; exit ;; '-un 501') echo family; exit ;; '-un 502') echo mac; exit ;; '-u alias') echo 502; exit ;; '-u guest') echo 500; exit ;; esac
+case "$1 $2" in '-u ') echo 0 ;; *' mac') cat "$S/uid" 2>/dev/null || echo 502 ;; *' family') echo 501 ;; *' root') echo 0 ;; *) echo "no such user" >&2; exit 1 ;; esac
 M
 mk route <<'M'
 echo "route $*" >> "$S/calls"
 [ "$2" = get ] || exit 0
 for d; do :; done
 if [ "$d" = 192.0.2.10 ]; then echo "destination: $d"; echo "gateway: $(cat "$S/gw")"; echo "interface: en0"
+elif [ "$d" = 169.254.7.7 ]; then echo "interface: lo0"
 elif [ -f "$S/route.leak" ]; then echo "interface: en0"
 else echo "interface: utun9"; fi
+[ ! -f "$S/route.fail" ] || exit 7
 M
 mk scutil <<'M'
 if [ "$1" = --proxy ]; then
@@ -351,7 +399,7 @@ in=$(cat); echo "$in" >> "$S/scutil"
 case "$in" in
   "show State:/Network/Global/IPv4"*) if [ -f "$S/down" ] || [ -f "$S/nonet" ] || ! grep -q '^on Wi-Fi' "$S/services"; then echo "  No such key"
     else echo "  PrimaryInterface : $(cat "$S/phys")"; echo "  Router : $(cat "$S/gw")"; fi ;;
-  show*) if [ -f "$S/dns" ]; then echo "    0 : 10.2.0.1"; else echo "  No such key"; fi ;;
+  show*) if [ -f "$S/dns" ]; then echo "    0 : $(cat "$S/dns.is" 2>/dev/null || echo 10.2.0.1)"; else echo "  No such key"; fi ;;
   remove*) rm -f "$S/dns" ;;
   *) touch "$S/dns" ;;
 esac
@@ -364,7 +412,7 @@ cat > "$WG" <<'M'
 #!/bin/bash
 echo "wg $1" >> "$S/calls"
 [ ! -f "$S/hang.wg" ] || exec sleep 60
-if [ "$1" = setconf ]; then cat "$3" > "$S/setconf"; exit 0; fi
+if [ "$1" = setconf ]; then cat "$3" > "$S/setconf"; [ ! -f "$S/wg.reject" ] || { echo "Key is not the correct length or format: \`$(sed -n 's/^PrivateKey = //p' "$S/setconf")'" >&2; exit 1; }; exit 0; fi
 case "$(cat "$S/hs")" in ok) printf 'k\t%s\n' "$(date +%s)" ;; old) printf 'k\t1000\n' ;; future) printf 'k\t%s\n' $(( $(date +%s) + 500 )) ;; *) printf 'k\t0\n' ;; esac
 M
 cat > "$WGGO" <<'M'
@@ -378,7 +426,7 @@ exec sleep 60
 M
 chmod +x "$WG" "$WGGO"
 
-key() { printf "%043d=" "$1"; }
+key() { printf "%042d0=" "$1"; }   # последний знак как у настоящего ключа
 conf() { printf '[Interface]\n# Proton\nPrivateKey = %s\nAddress = 10.2.0.2/32, 2001:db8::2/128\nDNS = 10.2.0.1\n%s\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = %s\n' "$(key 1)" "${1:-}" "$(key 2)" "${2:-192.0.2.10:51820}"; }
 conf > "$CONF"
 printf 'GUARD_USER=mac\nOPEN_USER=family\n' > "$SETTINGS"
@@ -389,7 +437,7 @@ reset() {
   rm -rf "$S" "$RUN" "$NETFILE" "$TRIAL" "$PROXYFILE"; mkdir -p "$S" "$RUN"; : > "$S/pf.rules"; : > "$S/calls"; touch "$S/pf.main"
   echo mac > "$S/console"; echo gui > "$S/session"; echo ok > "$S/hs"; echo en0 > "$S/phys"; echo 192.0.2.1 > "$S/gw"; echo 0 > "$S/fus"
   printf 'on Wi-Fi\non USB 10/100 LAN\noff Old Adapter\non ProtonVPN\n' > "$S/services"
-  MODE=; LOADED=; FLUSH=; NEXT_TRY=0; FAILS=0; PHYS=; GW=; WHY=; RECHECK=1; CHECKED_AT=0; ROUTER_OK=; DEAD_SINCE=; MAIN_PID=; ROLE=
+  MODE=; LOADED=; FLUSH=; NEXT_TRY=0; FAILS=0; PHYS=; GW=; WHY=; RECHECK=1; CHECKED_AT=0; ROUTER_OK=; DEAD_SINCE=; MAIN_PID=; ROLE=; CLEAN_AT=0; CLEANED=; CLEAN_SEEN=; CALM=0; CALM_NEED=0; SETTINGS_AT=0; NO_RELAY=0
   load_conf "$CONF"; load_settings "$SETTINGS"
 }
 family_free() { echo family > "$S/console"; echo none > "$S/session"; }
@@ -418,6 +466,8 @@ conf '' vpn.example.com:51820 > "$T/c"; t "имя вместо IP отклоне
 conf '' 192.0.2.10:99999 > "$T/c"; t "неверный порт отклонён" no load_conf "$T/c"
 conf '[Peer]' > "$T/c"; t "два Peer отклонены" no load_conf "$T/c"
 conf "junk$(key 3)x" > "$T/c"; t "мусор отклонён" no load_conf "$T/c"
+conf "PresharedKey = $(key 3)" | sed '/^PresharedKey/d; /^\[Peer\]/a\
+PresharedKey = '"$(printf '%043d=' 3)" > "$T/c"; t "ключ, который отвергнет wg, отклонён заранее" no load_conf "$T/c"
 t "ключи не попали в журнал" no grep -Eq '0{40}' "$LOG"
 t "vars без ключа" no eval 'parse_conf "$CONF" | grep -Eq "0{40}"'
 printf 'EVIL=1\n' > "$T/c"; t "чужая настройка отклонена" no load_settings "$T/c"
@@ -432,7 +482,7 @@ t "family, mac вышел -> open" want family none open
 t "family, сеанс mac открыт -> closed" want family gui closed
 t "остатки названы, имя с пробелом цело" has "$WHY" "My App (901)"
 t "family, у mac только nohup -> closed" want family nohup closed; t "остаток показан" has "$WHY" "nohup (910)"
-t "имя с управляющими символами -> closed" want family evil closed; t "в status оно попадает без них" has "$WHY" "ещё работает: x?[2J?: a (913)"
+t "имя с управляющими символами -> closed" want family evil closed; t "в status оно попадает без них" has "$WHY" "ещё работают: x?[2J?: a (913)"
 t "family, ssh без терминала (sftp) -> closed" want family sftp closed; t "sftp показан" has "$WHY" "sftp-server (911)"
 t "family, mac только в ruid -> closed" want family ruid closed
 t "family, mac только в euid -> closed" want family euid closed
@@ -446,6 +496,16 @@ rm "$S/fus"; t "настройки переключения нет -> closed" wa
 STAT=/usr/bin/false; t "консоль не определить -> closed" want family none closed; STAT="$T/m/stat"
 PS=/usr/bin/false; t "ps не работает -> closed" want family none closed; PS="$T/m/ps"
 GUARD_UID=; t "нет настроек -> closed" want family none closed; load_settings "$SETTINGS"
+# Второго профиля нет: открытого режима не бывает ни при каких условиях.
+cp "$SETTINGS" "$T/both"
+printf 'GUARD_USER=mac\nOPEN_USER=\n' > "$SETTINGS"; t "второй профиль необязателен" load_settings "$SETTINGS"
+t "один профиль: mac -> tunnel" want mac gui tunnel
+for v in family guest root ''; do t "один профиль: на экране «$v» -> closed" want "$v" none closed; done
+t "один профиль: причина названа" eq "$WHY" "на экране не mac"
+printf 'OPEN_USER=family\n' > "$T/c"; t "без первого профиля настройки отклонены" no load_settings "$T/c"
+printf 'GUARD_USER=mac\nOPEN_USER=a b\n' > "$T/c"; t "неверное имя второго профиля отклонено" no load_settings "$T/c"
+mv "$T/both" "$SETTINGS"
+load_settings "$SETTINGS"
 
 # --- предел времени команд ---
 t "T: код команды сохранён" eq "$(T 5 /bin/sh -c 'exit 7'; echo $?)" 7
@@ -453,7 +513,8 @@ t "T: ввод и вывод проходят" eq "$(echo abc | T 5 /bin/cat)" a
 printf 'ввод\n' | TIMEOUT=/no/such/timeout T 5 /bin/sh -c 'cat; echo ошибка >&2' > "$T/t.out" 2> "$T/t.err"
 t "T без timeout: stdin сохранён" eq "$(cat "$T/t.out")" "ввод"
 t "T без timeout: stderr отдельно" eq "$(cat "$T/t.err")" "ошибка"
-MAXSEC=3; t "T: зависшая команда снята за секунду" fast x eq "$(T 1 /bin/sleep 20; echo $?)" 124
+hung() { T 1 /bin/sleep 20; [ $? = 124 ]; }
+MAXSEC=3; t "T: зависшая команда снята за секунду" fast x hung
 
 # --- kill получает только номера процессов ---
 t "список номеров принят" only_numbers "$(printf '12\n345')"; t "пустой список принят" only_numbers ""
@@ -505,6 +566,31 @@ start_open; rm "$S/pf.on"; touch "$S/pf.failenable"; tick; t "pf выключе�
 start_open; touch "$S/pf.alien"; tick; t "чужое правило перед точкой -> закрыто" shut
 reset; touch "$S/pf.failenable"; tick; t "pf не включается с начала -> закрыто" shut
 
+# Диск заполнен: ни одна запись службы в файл не проходит, подставные программы предел не трогает.
+start_open; echo mac > "$S/console"; echo gui > "$S/session"
+trap '' XFSZ; ulimit -S -f 0; tick >/dev/null 2>&1; tick >/dev/null 2>&1; ulimit -S -f unlimited; trap - XFSZ
+t "полный диск, пришёл mac: закрыто правилами pf" pf_shut
+t "полный диск: режим не подтверждён, службы выключены, а записать их некуда" eval 'eq "$MODE" failed && services_off && [ ! -s "$NETFILE" ]'
+NEXT_TRY=0; tick; NEXT_TRY=0; tick
+t "место появилось: сеть вернулась сама" eval 'eq "$MODE" tunnel && grep -q "^on Wi-Fi" "$S/services" && grep -q "^off Old Adapter" "$S/services" && [ ! -f "$S/down" ] && [ ! -e "$NETFILE" ]'
+
+# Сеть называет роутером адрес самого Mac: пробный пакет не выходит наружу и pf не проверяет.
+reset; echo 169.254.7.7 > "$S/gw"; tick
+t "роутер - сам Mac: закрыто, защёлки нет" eval 'shut && eq "$MODE" closed && [ ! -e "$RUN/latch" ]'
+t "роутер - сам Mac: причина названа" grep -q "выдаёт за роутер сам Mac" "$RUN/state"
+echo 192.0.2.1 > "$S/gw"; NEXT_TRY=0; tick; t "в другой сети VPN поднялся сам" eq "$MODE" tunnel
+start_open; echo 169.254.7.7 > "$S/gw"; CHECKED_AT=0; tick; t "обычный режим, роутер - сам Mac: защёлки нет" test ! -e "$RUN/latch"
+
+# Профиль mac удалили и создали заново: у нового другой номер, а служба помнит прежний.
+start_open; echo 505 > "$S/uid"; echo newuid > "$S/session"; tick; t "профиль с новым номером -> закрыто" shut
+tick; tick; t "и его программу служба видит" eval 'shut && has "$WHY" tool'
+echo none > "$S/session"; tick; tick; t "программа закрылась -> обычный интернет" eq "$MODE" open
+grep -q "user 505" "$S/pf.rules"; t "запасное правило уже для нового номера" eq "$?" 0
+echo 'no such user' > "$S/uid"; tick; t "номер не узнать -> закрыто" shut
+
+# Программа без имени: её строку в ps не с чем сравнить, но номера в ней есть.
+start_open; touch "$S/ps.noname"; tick; tick; t "чужая программа без имени интернета не лишает" eq "$MODE" open
+echo noname > "$S/session"; tick; tick; t "программа без имени в закрытом профиле видна" eval 'shut && has "$WHY" "?"'
 fi
 # Правила загружены и совпадают, но не действуют.
 if [ "$PART" = broken ]; then
@@ -669,7 +755,9 @@ esac
 
 if [ "$PART" = flow1 ]; then
 reset; tick; t "mac: VPN поднят" eq "$MODE" tunnel; t "mac: туннель разрешён" has_tun
-t "setconf: только IPv4 и keepalive" grep -q 'AllowedIPs = 0.0.0.0/0$' "$S/setconf"
+t "setconf: только IPv4 и keepalive" eval 'eq "$(grep -c "^AllowedIPs" "$S/setconf")" 1 && grep -q "^AllowedIPs = 0.0.0.0/0$" "$S/setconf" && grep -q "^PersistentKeepalive = 25$" "$S/setconf"'
+reset; touch "$S/wg.reject"; out=$(LOG_TO_FILE=; tick 2>&1); t "wg отверг ключ: сказано, но самого ключа в журнале нет" eval 'has "$out" "ОШИБКА (1): wg setconf не принял конфиг" && ! has "$out" "$(key 1)" >/dev/null'
+rm "$S/wg.reject"; reset; tick
 t "закрыто раньше, чем появились маршруты" before 'pfctl.* -f ' 'route -n add'
 tick; t "повтор: режим держится" eq "$MODE" tunnel
 echo old > "$S/hs"; tick; t "сервер молчит -> closed" eq "$MODE" closed; t "сервер молчит: сеть закрыта" shut
@@ -679,6 +767,18 @@ reset; touch "$S/route.leak"; tick; t "маршрут мимо utun -> closed" s
 reset; echo utun4 > "$S/phys"; tick; t "чужой VPN -> closed" shut
 reset; tick; echo 192.0.2.254 > "$S/gw"; tick; t "сменилась сеть -> closed" shut; tick; t "после смены сети VPN вернулся" eq "$MODE" tunnel
 fi
+# Части flow2, flow3 и flow4 не зависят друг от друга, общие у них только эти функции.
+swept() { grep -c 'launchctl bootout user/502$' "$S/calls"; }
+left() { reset; tick; echo family > "$S/console"; echo "$1" > "$S/session"; : > "$S/calls"; }
+# Закрытые службы macOS может запустить снова, поэтому сеть ждёт нескольких спокойных проверок подряд.
+calm() { local i; for i in $(seq "$CALM_NEED"); do tick; [ "$MODE" = closed ] || return 1; done; shut && tick; [ "$MODE" = open ]; }
+# Непонятный ответ - не доказательство выхода: сеть закрыта, и ничего не завершается.
+unclear() {
+  local v
+  for v in 'fus.fail=' 'gui.code=124' 'gui.code=1' 'ps.bad=junk' 'ps.bad=short' 'ps.bad=torn' 'ps.bad=self' 'who.bad=непонятно'; do
+    left "$1"; echo "${v#*=}" > "$S/${v%=*}"; tick; tick; t "ответ с ошибкой ($v, $1) -> закрыто" eval 'shut && eq "$(swept)" 0'; rm "$S/${v%=*}"
+  done
+}
 if [ "$PART" = flow2 ]; then
 reset; tick; kill "$(tail -1 "$S/wgpids")"; sleep 0.3; tick; t "процесс VPN упал -> closed" shut
 reset; tick; echo family > "$S/console"; tick; t "family на экране, mac не вышел -> closed" shut
@@ -686,6 +786,37 @@ echo none > "$S/session"; tick; t "mac вышел -> open" eq "$MODE" open
 t "open: туннель убран" eq "$(wg_pids)" ""
 t "open: запрет для uid 502 остался" grep -q 'user 502' "$S/pf.rules"
 echo root > "$S/console"; tick; t "окно входа -> closed" shut
+# После выхода macOS оставляет фоновые службы mac: их закрывает служба, но сеть открывает только пустой список процессов.
+left agents; tick; t "остались службы macOS: сеть ещё закрыта" shut; t "и раздел закрыт один раз" eq "$(swept)" 1
+t "закрыт после запрета и уборки туннеля" eval 'has_tun; [ $? = 1 ] && eq "$(wg_pids)" "" && has "$(cat "$RUN/state")" "закрываю фоновые службы mac"'
+tick; t "служб нет, но сеть ещё закрыта" eval 'shut && has "$(cat "$RUN/state")" "проверяю, что mac вышел полностью"'
+echo agents > "$S/session"; tick; echo none > "$S/session"; t "службы мелькнули -> отсчёт заново" calm
+t "только раздел этого профиля" no eval 'grep "launchctl bootout" "$S/calls" | grep -v "bootout user/502$"'
+for v in app terminal finder sbin tmux sshd sftp euid gui who; do
+  left "agents+$v"; tick; tick; t "кроме служб есть $v -> закрыто, ничего не завершено" eval 'shut && eq "$(swept)" 0'
+done
+for v in gui nohup sftp ruid error; do left "$v"; tick; t "остаток $v -> раздел не трогаем" eval 'shut && eq "$(swept)" 0'; done
+left agents; echo 1 > "$S/fus"; tick; t "быстрое переключение -> раздел не трогаем" eval 'shut && eq "$(swept)" 0'
+for c in root mac guest; do left agents; echo "$c" > "$S/console"; tick; t "на экране $c -> раздел не трогаем" eq "$(swept)" 0; done
+fi
+if [ "$PART" = flow3 ]; then
+for v in stay fail; do
+  left agents; touch "$S/agents.$v"; tick; tick; tick; t "службы не ушли ($v) -> закрыто, без частых повторов" eval 'shut && eq "$(swept)" 1'
+  CLEAN_AT=$(( $(now) - CLEAN_GAP )); tick; t "повтор позже ($v), причина названа" eval 'shut && eq "$(swept)" 2 && has "$(cat "$RUN/state")" "фоновые службы mac не закрываются: cfprefsd (920)"'
+done
+rm -f "$S/agents.fail"; CLEAN_AT=$(( $(now) - CLEAN_GAP )); tick; t "повтор помог -> open" calm
+echo agents > "$S/session"; tick; t "службы вернулись при открытой сети -> закрыто, без частых повторов" eval 'shut && eq "$(cat "$S/session")" agents'
+need=$CALM_NEED; : > "$S/calls"; CLEAN_AT=$(( $(now) - CLEAN_GAP )); tick
+t "позже убраны, и ждём вдвое дольше" eval 'shut && eq "$(swept)" 1 && eq "$CALM_NEED" $((need * 2)) && has "$(cat "$RUN/state")" "закрываю фоновые службы mac"'
+t "и снова open" calm
+left none; CLEAN_AT=$(now); CALM_NEED=3; tick; tick; tick; echo 1 > "$S/ps.late"; tick; rm "$S/ps.late"
+t "процесс мелькнул перед самым открытием -> отсчёт заново" eval 'shut && eq "$CALM" 0'; t "и потом open" calm
+CLEAN_AT=$(( $(now) - CALM_KEEP )); tick; t "долгая спокойная работа -> ожидание прежнее" eval 'eq "$MODE" open && eq "$CALM_NEED" 0'
+unclear none
+fi
+if [ "$PART" = flow4 ]; then
+unclear agents
+left none; echo 1 > "$S/ps.late"; tick; t "процесс появился во время проверки -> закрыто" eval 'shut && eq "$SESSION" present'; rm "$S/ps.late"
 reset; tick; rm -f "$RUN/tun.name"; echo family > "$S/console"; echo none > "$S/session"; tick
 t "потерянный файл туннеля не прячет wireguard-go" eq "$(wg_pids)" ""
 reset; touch "$S/wgnoise"; tick; wait_for 3 eval '[ "$(grep -c . "$RUN/wg.log")" = 6 ]'; out=$(LOG_TO_FILE=; tunnel_down 2>&1); rm -f "$S/wgnoise"
@@ -747,6 +878,48 @@ t "старт: и после пробного пакета" before 'ping .*127.7
 t "старт: список на диске убран" test ! -e "$NETFILE"; t "старт: закрыто" pf_shut
 fi
 
+# --- неясный ответ не считается хорошим ---
+if [ "$PART" = unsure ]; then
+reset; family_free; mkdir "$RUN/state.new"; tick; tick; t "режим не записать -> обычный интернет не открыт" shut
+rmdir "$RUN/state.new"; tick; t "записался -> open" eq "$MODE" open
+mkdir "$RUN/state.new"; tick; t "перестал записываться при открытой сети -> закрыто" shut
+reset; mkdir "$RUN/state.new"; tick; t "режим не записать -> VPN не разрешён" eval 'shut && ! has_tun'
+start_open; sed -i '' 's/^mode=.*/mode=x/' "$RUN/state"; t "непонятный режим: сторож не считает службу живой" no main_alive
+
+start_tunnel; touch "$S/hang.ping"; CHECKED_AT=0; tick; t "ping завис -> закрыто, но pf не назван сломанным" eval 'shut && [ ! -e "$RUN/latch" ]'
+rm "$S/hang.ping"; NEXT_TRY=0; tick; t "и проходит само" eq "$MODE" tunnel
+touch "$S/ping.drop"; CHECKED_AT=0; tick; t "Wi-Fi пропал посреди проверки -> это не сломанный pf" eval '[ ! -e "$RUN/latch" ] && [ "$MODE" != failed ] && [ -z "$ROUTER_OK" ]'
+rm "$S/ping.drop" "$S/nonet"; NEXT_TRY=0; tick; tick; t "Wi-Fi вернулся -> VPN" eq "$MODE" tunnel
+
+start_tunnel; t "проверка туннеля проходит" tunnel_ok
+touch "$S/route.fail"; t "route ответил с ошибкой -> туннель не подтверждён" no tunnel_ok; rm "$S/route.fail"
+echo 10.2.0.10 > "$S/dns.is"; t "похожий адрес DNS не подходит" no tunnel_ok; rm "$S/dns.is"
+( n=0; wg_pids() { [ ! -e "$T/asked" ] || return 1; touch "$T/asked"; echo 99999999; }; run() { return 1; }; tunnel_down 2>/dev/null ); rc=$?
+t "список процессов перестал читаться -> туннель не считается убранным" eval '[ "$rc" != 0 ] && [ -e "$RUN/tun.name" ]'
+
+# Второй профиль удалили из macOS.
+printf 'GUARD_USER=mac\nOPEN_USER=gone\n' > "$SETTINGS"; reset; tick
+t "второго профиля нет в macOS: у первого VPN" eq "$MODE" tunnel
+echo gone > "$S/console"; echo none > "$S/session"; tick; t "и обычный интернет не открывается" shut
+out=$(/bin/bash -c '. "$1"; . "$2"; need_root() { :; }; status' _ "$HERE/vpn-guard.sh" "$T/env.sh" 2>&1); t "status говорит об этом" has "$out" "ВНИМАНИЕ: профиля gone нет в macOS"
+# Выбран вариант one, но команда оборвалась до перезапуска службы: она примет готовый выбор сама, а недописанный нет.
+printf 'GUARD_USER=mac\nOPEN_USER=\n' > "$SETTINGS.new"; echo mac > "$S/console"; echo gui > "$S/session"
+SETTINGS_AT=0; NEXT_TRY=0; tick; t "выбор не дописан -> закрыто" shut
+mv "$SETTINGS.new" "$SETTINGS"; SETTINGS_AT=$(now); NEXT_TRY=0; tick; t "выбор записан, служба ещё не перечитала -> закрыто" shut
+SETTINGS_AT=0; NEXT_TRY=0; tick; t "служба перечитала настройки -> VPN" eval 'eq "$MODE" tunnel && [ -z "$OPEN_USER" ]'
+printf 'GUARD_USER=mac\nOPEN_USER=family\n' > "$SETTINGS"
+# Разовый сбой при старте службы.
+reset; GUARD_UID=; SETTINGS_AT=$(now); tick; t "настройки не прочитаны -> закрыто" shut
+tick; t "повтор не сразу" test -z "$GUARD_UID"; SETTINGS_AT=0; tick; t "настройки прочитаны снова -> VPN" eq "$MODE" tunnel
+
+# Откат: признаки незаконченной работы остаются до успеха.
+start_tunnel; touch "$S/pf.failrules"; t "правила не снялись -> не успех" no cleanup_all
+t "повтор снова пробует" eval ': > "$S/calls"; ! cleanup_all && grep -q "F rules" "$S/calls"'
+rm "$S/pf.failrules" "$RUN"/rules*; t "даже без файлов rules повтор снимает запрет" eval 'cleanup_all && [ ! -s "$S/pf.rules" ]'
+start_tunnel; touch "$S/pf.failtoken"; t "pf не освободился -> токен цел" eval '! cleanup_all && [ -s "$RUN/pf.token" ]'
+touch "$S/pf.lost"; t "pf этого токена уже не знает -> готово" eval 'cleanup_all && [ ! -e "$RUN/pf.token" ]'
+fi
+
 # --- P1-1: конец пробного срока ---
 if [ "$PART" = trial ]; then
 start_tunnel; echo $(( $(now) + 100 )) > "$TRIAL"; tick; t "проба идёт: VPN работает" eq "$MODE" tunnel
@@ -782,8 +955,9 @@ REAL='/Library/Application Support/vpn-guard'
 real() { ls -di "$REAL" /var/run/vpn-guard 2>&1; ls -li /Library/LaunchDaemons/local.vpn-guard.plist /Library/LaunchDaemons/local.vpn-guard-watchdog.plist 2>&1; }
 was=$(real)
 for f in wg wggo; do printf '#!/bin/sh\n' > "$T/$f"; chmod +x "$T/$f"; done
-# Профили должны существовать на этом Mac: свой и служебный nobody, они есть везде.
-try_install() { /bin/bash "$HERE/install.sh" --wg-conf "$CONF" --wg "$T/wg" --wireguard-go "$T/wggo" --guard-user "$(id -un)" --open-user nobody 2>&1; }
+# Для пробного прогона достаточно одного обычного профиля. Системный nobody вторым быть не может.
+try_install() { /bin/bash "$HERE/install.sh" --wg-conf "$CONF" --wg "$T/wg" --wireguard-go "$T/wggo" --guard-user "$(id -un)" "$@" 2>&1; }
+t "install: системный профиль отклонён" has "$(try_install --open-user nobody)" "неверные имена профилей"
 if no_pf; then echo "ПРОПУСК: пробный прогон install.sh (вызывает pfctl -n и networksetup)"
 else
   out=$(try_install); rc=$?
@@ -795,6 +969,12 @@ else
 fi
 printf '/opt/homebrew/lib/libx.dylib' >> "$T/wg"
 t "install: зависимость от Homebrew отклонена" has "$(try_install)" "сторонних библиотек"
+if [ -x /Library/Developer/CommandLineTools/usr/bin/clang ]; then
+  # Библиотека не из известных мест: её мог бы подменить обычный пользователь.
+  echo 'int x(void){return 1;}' > "$T/x.c"; echo 'int x(void); int main(void){return x();}' > "$T/y.c"
+  /usr/bin/clang -dynamiclib -install_name "${T/\/\///}/x.so" -o "$T/x.so" "$T/x.c" && /usr/bin/clang -o "$T/wg" "$T/y.c" "$T/x.so"
+  t "install: библиотека из чужой папки отклонена" eval 'out=$(try_install); has "$out" "сторонних библиотек: /" && has "$out" "${T##*/}/x.so"'
+fi
 t "install: без имён профилей не начинает" has "$(/bin/bash "$HERE/install.sh" --wg-conf "$CONF" --wg "$T/wg" --wireguard-go "$T/wggo" 2>&1)" "--guard-user ПРОФИЛЬ"
 t "uninstall: пробный прогон" eval '/bin/bash "$HERE/uninstall.sh" | grep -q "ничего не изменено"'
 t "система не тронута" eq "$(real)" "$was"
@@ -832,6 +1012,19 @@ t "R13: disable второй службы упал -> не успех" no eq "$r
 t "R13: названа причина" has "$out" "автозапуск не отключён: $M."; t "R13: успеха не объявлено" no eval 'has "$out" "ВЫКЛЮЧЕНА" >/dev/null'
 t "R13: status показывает" has "$(command_of status)" "ВНИМАНИЕ: автозапуск службы $M не отключён"
 rm "$S/fail.disable.$M"; t "R13: повтор off доводит до конца" eval 'command_of off >/dev/null && eq "$(disabled_count)" 2'
+# Сторож один после перезагрузки держал бы сеть закрытой без VPN: пока он не отключён, служба остаётся с ним.
+protected; touch "$S/fail.disable.$W"; out=$(command_of off); rc=$?
+t "off: disable сторожа упал -> служба тоже не отключена" eval '[ "$rc" != 0 ] && eq "$(disabled_count)" 0 && has "$out" "автозапуск не отключён: $W $M." && ! grep -q "disable system/$M\$" "$S/calls"'
+rm "$S/fail.disable.$W"; t "и повтор off доводит до конца" eval 'command_of off >/dev/null && eq "$(disabled_count)" 2'
+protected; touch "$S/fail.disable.$W" "$S/disabled.$M"; out=$(command_of off); t "остаётся один сторож -> сказано, что будет" has "$out" "он закроет сеть, а VPN не включится"; rm "$S/fail.disable.$W"
+# То же при включении: сторожу разрешаем запуск вторым.
+command_of off >/dev/null; touch "$S/fail.enable.$M"; out=$(command_of on); rc=$?; rm "$S/fail.enable.$M"
+t "on: служба не включена -> сторож тоже" eval '[ "$rc" != 0 ] && eq "$(disabled_count)" 2 && unloaded'
+touch "$S/fail.enable.$W"; out=$(command_of on); rc=$?; rm "$S/fail.enable.$W"
+t "on: сторож не включён -> ничего не запущено" eval '[ "$rc" != 0 ] && [ ! -e "$S/disabled.$M" ] && [ -e "$S/disabled.$W" ] && unloaded'
+command_of off >/dev/null; touch "$S/pf.noread"; out=$(command_of status); rm "$S/pf.noread"
+t "выключено, а правила не прочитать -> status говорит" has "$out" "ПЛОХО: не проверить, снят ли запрет, повтори off"
+protected; sed -i '' 's/^on /off /' "$S/services"; rm -f "$NETFILE"; t "off: службы выключены, а записи о них нет -> сказано" has "$(command_of off)" "ВНИМАНИЕ: в macOS выключены все сетевые службы"
 protected; touch "$S/disabled.$M"; t "загружена, но без автозапуска -> ПЛОХО" has "$(command_of status)" "ПЛОХО: автозапуск службы $M отключён"
 
 # R14
@@ -897,7 +1090,7 @@ touch "$T/stop"; wait "$A" "$B"; t "R18: status в цикле не портит 
 t "R18: файл ошибок pf у команд свой" eval 'no grep -n "pf\$ROLE\.err" "$HERE/vpn-guard.sh" && no eval "ls \"$RUN\" | grep -q \"^pf.err\""'
 fi
 
-case "$PART" in setup|servers|proxy)
+case "$PART" in setup|keep|servers|second|proxy|profiles|allusers)
 # Копия исходников, в ней все пути и программы подставные, root не нужен.
 SRC="$T/src"; mkdir "$SRC"; cp "$HERE"/*.sh "$HERE"/*.plist "$SRC/"
 cat "$T/env.sh" - >> "$T/shim" <<'M'
@@ -916,6 +1109,60 @@ hold() { rm -f "$T/held"; ( exec 3<>"$LOCK"; "$LOCKF" -s -t 5 3 || exit 1; touch
 call() { /bin/bash -c '. "$1"; LOG_TO_FILE=; shift; "$@"' _ "$SRC/vpn-guard.sh" "$@" 2>&1; }
 esac
 
+if [ "$PART" = keep ]; then
+list() { ls "$SERVERS" 2>/dev/null | tr '\n' ' '; }
+conf '# US-MA#301' > "$T/us.conf"; conf '# JP#5' 192.0.2.30:51820 > "$T/jp.conf"; conf '# JP#5' 192.0.2.99:51820 > "$T/jp2.conf"; conf '# FR#8' 192.0.2.41:51820 > "$T/fr.conf"
+protected; t "status: обе службы работают" no has "$(command_of status)" "не работает" >/dev/null
+touch "$S/lc.waiting"; t "служба загружена, но не запущена -> ПЛОХО" has "$(command_of status)" "ПЛОХО: служба $M загружена, но не работает"; rm "$S/lc.waiting"
+# Режим сменился, пока status проверял правила: показан новый.
+out=$(command_of status 'pf_main() { if [ ! -e "$T/once" ]; then : > "$T/once"; echo tunnel > "$S/job.mode"; sleep 0.6; fi; echo first; }; T='"'$T'")
+t "status: режим и правила из одного времени" eval 'has "$out" "Режим: tunnel" && ! has "$out" "Режим: closed" >/dev/null'; echo closed > "$S/job.mode"
+
+# Импорт оборвался между заменами: список возвращается целиком.
+cp "$T/us.conf" "$CONF"; rm -rf "$SERVERS"; call add_servers "$T/jp.conf" >/dev/null
+out=$(cat "$T/jp2.conf" "$T/fr.conf" | call eval 'mv() { command mv "$@" || return; case "$*" in *"new/FR-8.conf "*) kill -KILL $$ ;; esac; }; add_servers -'); rc=$?
+t "обрыв посреди импорта" eval 'eq "$rc" 137 && cmp -s "$SERVERS/JP-5.conf" "$T/jp2.conf" && [ -f "$SERVERS/FR-8.conf" ] && [ -d "$BASE/restore" ]'
+out=$(command_of status); t "status: добавление прервалось, лишнего сервера нет" eval 'has "$out" "добавление серверов прервалось" && has "$out" "Можно выбрать: JP-5" && ! has "$out" "FR-8" >/dev/null'
+call remove_server NL-1 >/dev/null; t "следующая команда вернула прежний список" eval 'cmp -s "$SERVERS/JP-5.conf" "$T/jp.conf" && eq "$(list)" "JP-5.conf " && [ ! -e "$BASE/restore" ] && [ ! -e "$BASE/incoming" ]'
+out=$(cat "$T/jp2.conf" "$T/fr.conf" | call eval 'mv() { case "$*" in *"new/FR-8.conf "*|*"servers/new "*) return 1 ;; *) command mv "$@" ;; esac; }; add_servers -'); rc=$?
+t "не вышла ни запись, ни возврат -> копия цела" eval '[ "$rc" != 0 ] && has "$out" "прежний вернёт" && cmp -s "$BASE/restore/JP-5.conf" "$T/jp.conf"'
+out=$(call eval 'cp() { return 1; }; use_server JP-5'); rc=$?; t "пока список не восстановлен, менять сервер нельзя" eval '[ "$rc" != 0 ] && cmp -s "$CONF" "$T/us.conf" && [ -d "$BASE/restore" ]'
+t "и повтор восстанавливает" eval 'call use_server JP-5 >/dev/null && cmp -s "$CONF" "$T/jp.conf" && eq "$(list)" "JP-5.conf US-MA-301.conf "'
+
+# Новый файл того же сервера: прежний не теряется, и прежние друг друга не вытесняют.
+old_is() { [ "$(tail -n +2 "$SERVERS/JP-5-OLD${2:-}.conf")" = "$(cat "$1")" ]; }
+call add_servers "$T/jp2.conf" >/dev/null; touch "$S/deny.kill"; out=$(call use_server JP-5); rc=$?; rm "$S/deny.kill"
+t "служба не приняла перезапуск -> конфиг прежний" eval '[ "$rc" != 0 ] && has "$out" "прежний конфиг оставлен" && has "$out" "остался в списке: JP-5-OLD" && cmp -s "$CONF" "$T/jp.conf" && [ ! -e "$CONF.prev" ]'
+out=$(call use_server JP-5); t "новый файл применён, прежний в списке" eval 'cmp -s "$CONF" "$T/jp2.conf" && eq "$(tail -n +2 "$SERVERS/JP-5-OLD.conf")" "$(cat "$T/jp.conf")" && [ ! -e "$CONF.prev" ]'
+t "к прежнему можно вернуться" eval 'call use_server JP-5-OLD >/dev/null && has "$(command_of status)" "Сервер VPN: JP-5-OLD"'
+t "и копий копий не появляется" eval 'call use_server JP-5 >/dev/null && eq "$(list)" "JP-5-OLD.conf JP-5.conf US-MA-301.conf "'
+call add_servers "$T/jp.conf" >/dev/null; call use_server US-MA-301 >/dev/null; t "уход к другому серверу сохраняет файл, который работал" eval 'old_is "$T/jp2.conf" 2 && old_is "$T/jp.conf"'
+# То же для сервера, который сейчас не выбран: оба пути добавления.
+call remove_server JP-5-OLD >/dev/null; cp "$SERVERS/JP-5.conf" "$T/jp.was"; conf '# JP#5' 192.0.2.77:51820 > "$T/jp3.conf"; conf '# JP#5' 192.0.2.78:51820 > "$T/jp4.conf"
+out=$(call add_servers "$T/jp3.conf"); t "замена невыбранного сервера: прежний файл в списке" eval 'has "$out" "остался в списке: JP-5-OLD" && old_is "$T/jp.was" && cmp -s "$SERVERS/JP-5.conf" "$T/jp3.conf"'
+out=$(call add_servers "$T/jp3.conf"); t "тот же файл ещё раз ничего не вытесняет" old_is "$T/jp.was"
+out=$(cat "$T/jp4.conf" "$T/fr.conf" | call add_servers -); rc=$?
+t "из приложения то же самое" eval 'eq "$rc" 0 && has "$out" "остался в списке: JP-5-OLD3" && ! has "$out" "Добавлен сервер JP-5-OLD" >/dev/null && old_is "$T/jp3.conf" 3 && old_is "$T/jp2.conf" 2 && old_is "$T/jp.was" && cmp -s "$SERVERS/JP-5.conf" "$T/jp4.conf" && [ -f "$SERVERS/FR-8.conf" ]'
+out=$(cat "$T/jp.conf" "$T/fr.conf" | call eval 'mv() { case "$*" in *"new/JP-5-OLD4.conf "*) return 1 ;; *) command mv "$@" ;; esac; }; add_servers -'); rc=$?
+t "копия не записалась -> список прежний" eval '[ "$rc" != 0 ] && [ ! -e "$SERVERS/JP-5-OLD4.conf" ] && old_is "$T/jp3.conf" 3 && cmp -s "$SERVERS/JP-5.conf" "$T/jp4.conf" && [ ! -e "$BASE/restore" ] && [ ! -e "$BASE/incoming" ]'
+# Вернулись на прежний файл, а сервер получил ещё один новый: рабочий файл остаётся под своим именем.
+rm -rf "$SERVERS"; cp "$T/jp.conf" "$CONF"; call add_servers "$T/jp2.conf" >/dev/null; call use_server JP-5 >/dev/null; call use_server JP-5-OLD >/dev/null
+for v in 3 4; do call add_servers "$T/jp$v.conf" >/dev/null; done; cp "$SERVERS/JP-5.conf" "$T/now"
+t "выбран JP-5-OLD, добавлены новые JP-5 -> его файл на месте" eval 'old_is "$T/jp.conf" && old_is "$T/jp2.conf" 2 && old_is "$T/jp3.conf" 3 && cmp -s "$T/now" "$T/jp4.conf" && cmp -s "$CONF" "$SERVERS/JP-5-OLD.conf"'
+t "status не зовёт на другой файл" no eval 'has "$(command_of status)" "ещё не действует" >/dev/null'
+# set-conf: и файл из списка, и нынешний конфиг, для которого уже добавлен новый.
+rm -rf "$SERVERS"; cp "$T/us.conf" "$CONF"; call add_servers "$T/jp.conf" >/dev/null; call set_conf "$T/jp2.conf" >/dev/null
+t "set-conf другого сервера: прежний его файл в списке" eval 'cmp -s "$CONF" "$T/jp2.conf" && old_is "$T/jp.conf"'
+call add_servers "$T/jp3.conf" >/dev/null; call set_conf "$T/fr.conf" >/dev/null; t "set-conf: нынешний конфиг не потерян" eval 'cmp -s "$CONF" "$T/fr.conf" && old_is "$T/jp2.conf" 2'
+# Испорченный файл в списке не мешает заменить его исправным.
+for v in file -; do echo мусор > "$SERVERS/JP-5.conf"; if [ "$v" = file ]; then call add_servers "$T/jp4.conf"; else call add_servers - < "$T/jp4.conf"; fi >/dev/null
+  t "испорченный файл заменён исправным ($v)" cmp -s "$SERVERS/JP-5.conf" "$T/jp4.conf"; done
+# Имя предельной длины: хвост прежней копии в предел не входит.
+v=$(printf 'A%.0s' $(seq 27)); conf "# NL-$v#1" > "$T/l1.conf"; conf "# NL-$v#1" 192.0.2.90:51820 > "$T/l2.conf"
+call add_servers "$T/l1.conf" >/dev/null; call add_servers "$T/l2.conf" >/dev/null; t "длинное имя: прежний файл в списке, его можно выбрать" eval '[ -f "$SERVERS/NL-$v-1-OLD.conf" ] && call use_server "NL-$v-1-OLD" >/dev/null && eq "$(server_name "$CONF")" "NL-$v-1-OLD"'
+command_of off >/dev/null; render_rules closed > "$S/pf.rules"; t "запрет остался без службы -> status говорит" has "$(command_of status)" "ПЛОХО: запрет ещё стоит, повтори off"
+fi
+
 if [ "$PART" = servers ]; then
 list() { ls "$SERVERS" 2>/dev/null | tr '\n' ' '; }
 main_pid() { cat "$S/jobs/$M"; }
@@ -924,7 +1171,8 @@ conf > "$T/noname.conf"
 for v in 'US-MA#301=US-MA-301' 'NL#12=NL-12' 'US-FL#7-TOR=US-FL-7-TOR' 'Key for mac=' '../../x#1=' 'NL#1 $(id)=' 'nl#1=' "NL-$(printf 'A%.0s' $(seq 40))#1="; do
   conf "# ${v%=*}" > "$T/one.conf"; t "имя сервера: ${v%=*}" eq "$(server_name "$T/one.conf")" "${v#*=}"
 done
-t "PresharedKey с решёткой в комментарии не мешает" eval 'load_conf "$T/us.conf" && eq "$EP_IP" 192.0.2.10'
+{ cat "$T/us.conf"; printf 'PresharedKey = %s # NL#9\n' "$(key 3)"; } > "$T/psk.conf"
+t "PresharedKey с решёткой в комментарии не мешает" eval 'load_conf "$T/psk.conf" && eq "$EP_IP" 192.0.2.10 && eq "$(server_name "$T/psk.conf")" US-MA-301'
 
 protected; cp "$T/us.conf" "$CONF"; rm -rf "$SERVERS"
 t "status: только нынешний сервер" eval 'out=$(command_of status); has "$out" "Сервер VPN: US-MA-301" && ! has "$out" "Можно выбрать" >/dev/null'
@@ -935,6 +1183,25 @@ t "add-server: ключ в вывод не попал" no eval 'has "$out" "$(ke
 t "add-server: права" eq "$(stat -f %Lp "$SERVERS" "$SERVERS/JP-5.conf" | tr '\n' ' ')" "700 600 "
 t "add-server: службу и конфиг не тронул" eval 'cmp -s "$CONF" "$T/us.conf" && eq "$(main_pid)" "$was"'
 t "status: список" eval 'out=$(command_of status); has "$out" "Можно выбрать: JP-5 NL-FREE-12"'
+# add-server -: файлы подряд из stdin, как их присылает мост. Либо все, либо ни один.
+conf '# DE#7' 192.0.2.40:51820 > "$T/de.conf"; conf '# FR#8' 192.0.2.41:51820 > "$T/fr.conf"
+kept() { eq "$(list)" "JP-5.conf NL-FREE-12.conf " && [ ! -e "$BASE/incoming" ] && cmp -s "$CONF" "$T/us.conf" && eq "$(main_pid)" "$was"; }
+for v in 'fr noname=нет имени сервера' 'fr fr=прислан дважды' 'fr postup=не подошёл' 'junk=это не файлы WireGuard' 'empty=файлов нет' 'huge=слишком большие'; do
+  conf 'PostUp = touch /tmp/x' > "$T/postup.conf"; echo привет > "$T/junk.conf"; : > "$T/empty.conf"; { cat "$T/fr.conf"; head -c 40000 /dev/zero | tr '\0' '#'; } > "$T/huge.conf"
+  out=$(for f in ${v%%=*}; do cat "$T/$f.conf"; done | call add_servers -); rc=$?
+  t "add-server - (${v%%=*}): отказ, список прежний" eval '[ "$rc" != 0 ] && has "$out" "${v#*=}" && kept'
+done
+out=$(cat "$T/de.conf" "$T/fr.conf" | call add_servers -); rc=$?
+t "add-server -: добавлены оба" eval 'eq "$rc" 0 && eq "$(list)" "DE-7.conf FR-8.conf JP-5.conf NL-FREE-12.conf " && cmp -s "$SERVERS/DE-7.conf" "$T/de.conf" && cmp -s "$SERVERS/FR-8.conf" "$T/fr.conf"'
+t "add-server -: ключей нет ни в выводе, ни в лишних файлах" eval '! has "$out" "$(key 1)" >/dev/null && [ ! -e "$BASE/incoming" ] && eq "$(stat -f %Lp "$SERVERS/DE-7.conf")" 600'
+t "add-server -: службу и конфиг не тронул" eval 'cmp -s "$CONF" "$T/us.conf" && eq "$(main_pid)" "$was"'
+rm "$SERVERS/DE-7.conf" "$SERVERS/FR-8.conf"
+# Запись сорвалась на втором файле: первый возвращается к прежнему виду.
+conf '# JP#5' 192.0.2.99:51820 > "$T/jp2.conf"; cp "$SERVERS/JP-5.conf" "$T/jp.was"
+out=$(cat "$T/jp2.conf" "$T/de.conf" "$T/fr.conf" | call eval 'mv() { case "$*" in *"new/FR-8.conf "*) return 1 ;; *) command mv "$@" ;; esac; }; add_servers -'); rc=$?
+t "add-server -: сбой записи -> список прежний" eval '[ "$rc" != 0 ] && has "$out" "ничего не добавлено" && kept && cmp -s "$SERVERS/JP-5.conf" "$T/jp.was"'
+mkdir "$BASE/incoming"; cp "$T/us.conf" "$BASE/incoming/all"; call add_servers "$T/jp.conf" >/dev/null; t "add-server: ключи после прежней аварии убраны" test ! -e "$BASE/incoming"
+out=$(call add_servers "$T/none"); t "add-server: при отказе не советует удалить исходник" eval '! has "$out" "удали" >/dev/null'
 
 out=$(call use_server NL-FREE-12); rc=$?
 t "use: код 0" eq "$rc" 0
@@ -956,14 +1223,17 @@ echo 5 > "$S/lc.code"; t "use: launchd молчит -> отказ" no call use_s
 t "после отказов ничего не изменилось" eval 'cmp -s "$CONF" "$T/us.conf" && [ ! -e "$BASE/wg.conf.new" ] && eq "$(main_pid)" "$was" && no grep -q "launchctl kill" "$S/calls"'
 touch "$S/fail.kill.$M"; t "use: прежняя служба не вышла -> не успех" no call eval 'START_MAX=3; use_server JP-5' >/dev/null; rm "$S/fail.kill.$M"
 
-cp "$T/noname.conf" "$CONF"; t "use: конфиг без имени не теряется" eval '! call use_server JP-5 >/dev/null && cmp -s "$CONF" "$T/noname.conf"'
+cp "$T/noname.conf" "$CONF"; was=$(main_pid); call add_servers "$T/jp.conf" >/dev/null
+t "конфиг без имени получает имя, служба не тронута" eval 'has "$(command_of status)" "Сервер VPN: XX-1" && eq "$(main_pid)" "$was" && eq "$(tail -n +2 "$CONF")" "$(cat "$T/noname.conf")" && eq "$(stat -f %Lp "$CONF")" 600'
+t "и не теряется при смене" eval 'call use_server JP-5 >/dev/null && cmp -s "$CONF" "$T/jp.conf" && eq "$(tail -n +2 "$SERVERS/XX-1.conf")" "$(cat "$T/noname.conf")"'
 t "set-conf: файл без имени годится" call set_conf "$T/noname.conf" >/dev/null
 rm -rf "$SERVERS"; cp "$T/us.conf" "$CONF"; call set_conf "$T/nl.conf" >/dev/null; t "set-conf: оба сервера в списке" eq "$(list)" "NL-FREE-12.conf US-MA-301.conf "
 t "set-conf: негодный файл" eval '! call set_conf /etc/hosts >/dev/null && cmp -s "$CONF" "$T/nl.conf"'
 conf '# NL-FREE#12' 192.0.2.21:51820 > "$T/nl2.conf"; out=$(call add_servers "$T/nl2.conf"); t "новый файл нынешнего сервера: подсказка" has "$out" "use NL-FREE-12"
+t "status: новый файл ждёт" eval 'has "$(command_of status)" "Новый файл этого сервера ещё не действует: use NL-FREE-12"'
 t "нынешний сервер не удалить" no call remove_server NL-FREE-12 >/dev/null
-call use_server NL-FREE-12 >/dev/null; t "use: повторный выбор берёт новый файл" cmp -s "$CONF" "$T/nl2.conf"
-t "remove-server" eval 'call remove_server US-MA-301 >/dev/null && eq "$(list)" "NL-FREE-12.conf "'
+call use_server NL-FREE-12 >/dev/null; t "use: повторный выбор берёт новый файл" eval 'cmp -s "$CONF" "$T/nl2.conf" && ! has "$(command_of status)" "Новый файл" >/dev/null'
+t "remove-server" eval 'call remove_server US-MA-301 >/dev/null && eq "$(list)" "NL-FREE-12-OLD.conf NL-FREE-12.conf "'
 
 # Защита выключена: сервер меняется, но ничего не запускается.
 call add_servers "$T/jp.conf" >/dev/null; command_of off >/dev/null; : > "$S/calls"
@@ -983,12 +1253,135 @@ hold; update --yes >/dev/null; t "update при занятой метке отк
 t "update: код 0, файл новый" eval 'eq "$rc" 0 && is_new || { echo "$out"; false; }'
 t "update: обе службы новые" eval 'loaded && [ "$(main_pid)" != "$was" ] && [ "$(cat "$S/jobs/$W")" != "$w" ]'
 t "update: защита не снималась" no grep -qE 'launchctl (bootout|disable)|pfctl .*-F rules|setnetworkserviceenabled .* on' "$S/calls"
-t "update: серверы и конфиг целы" eval 'cmp -s "$CONF" "$T/jp.conf" && eq "$(list)" "JP-5.conf NL-FREE-12.conf "'
+t "update: серверы и конфиг целы" eval 'cmp -s "$CONF" "$T/jp.conf" && eq "$(list)" "JP-5.conf NL-FREE-12-OLD.conf NL-FREE-12.conf "'
 installed; touch "$S/job.silent"; out=$(update --yes); rc=$?; rm "$S/job.silent"
 t "update: службы молчат -> прежняя версия" eval '[ "$rc" != 0 ] && is_old && has "$out" "возвращаю прежнюю"'
+installed; echo failed > "$S/job.mode"; out=$(update --yes); rc=$?; rm "$S/job.mode"
+t "update: службы работают, но запрет не подтверждён -> прежняя версия" eval '[ "$rc" != 0 ] && is_old'
 echo '# changed' >> "$T/plist"; t "update: другой plist -> отказ" eval '! update --yes >/dev/null && is_old'
 installed; "$LAUNCHCTL" bootout "system/$W"; t "update: одна служба -> отказ" eval '! update --yes >/dev/null && is_old'
 command_of off >/dev/null; t "update при выключенной защите ничего не запускает" eval 'update --yes >/dev/null && is_new && unloaded'
+fi
+
+if [ "$PART" = profiles ]; then
+users() { tr '\n' ' ' < "$SETTINGS"; }
+both="GUARD_USER=mac OPEN_USER=family "; one="GUARD_USER=mac OPEN_USER= "; all="${one}ALL_USERS=1 "
+protected; was=$(cat "$S/jobs/$M"); echo 1 > "$S/fus"
+for bad in '' root alias mac 'x y' 'x;id' --none gone "$(printf 'a%.0s' {1..33})" $'home\nroot'; do
+  t "profiles second отклоняет «$bad»" no call profiles second "$bad" >/dev/null
+done
+for bad in 'one x' 'all x' 'second' 'second family x' 'second-user' '--none' ''; do
+  t "profiles отклоняет «$bad»" no call profiles $bad >/dev/null
+done
+t "ошибки до изменения настроек" eval 'eq "$(users)" "$both" && eq "$(cat "$S/jobs/$M")" "$was" && eq "$(cat "$S/fus")" 1'
+hold; t "общая метка" no call profiles all >/dev/null; kill -KILL "$H"; wait "$H" 2>/dev/null
+echo 5 > "$S/lc.code"; t "неизвестно состояние служб" no call profiles second family >/dev/null; rm "$S/lc.code"
+t "при отказе без записи" eval 'eq "$(users)" "$both" && ! grep -q "defaults write" "$S/calls"'
+echo 1 > "$TRIAL"; out=$(call profiles all); rc=$?
+t "all сохранил первый профиль, убрал второй" eval 'eq "$rc" 0 && eq "$(users)" "$all" && eq "$(stat -f %Lp "$SETTINGS")" 600'
+t "перезапущена только служба, запрет остался" eval 'loaded && [ "$(cat "$S/jobs/$M")" != "$was" ] && ! grep -qE "kill SIGTERM system/$W|launchctl (bootout|disable)|pfctl .*-F rules|setnetworkserviceenabled .* on" "$S/calls"'
+out=$(command_of status)
+t "all: вариант, проба, переключение не проверяется" eval 'has "$out" "Вариант профилей: all" && has "$out" "сеть закрыта во всех профилях" && ! grep -q defaults "$S/calls"'
+t "старый процесс при новом файле держит сеть закрытой" eval 'family_free; decide; eq "$WANT" closed'
+t "one: прежний формат, проба на месте" eval 'call profiles one >/dev/null && eq "$(users)" "$one" && [ -f "$TRIAL" ]'
+out=$(call profiles second family); rc=$?
+t "second: прежний формат, выключено переключение, нужна перезагрузка" eval 'eq "$rc" 0 && eq "$(users)" "$both" && has "$out" "Перезагрузи Mac" && eq "$(cat "$S/fus")" 0'
+t "status напоминает о перезагрузке" has "$(command_of status)" "перезагрузи Mac"
+rm "$RUN/fus-restart"
+: > "$S/calls"; out=$(call profiles second guest); rc=$?
+t "уже выключено, повторной записи нет" eval 'eq "$rc" 0 && has "$out" "уже выключено" && ! grep -q "defaults write" "$S/calls"'
+load_settings "$SETTINGS"; echo guest > "$S/console"; echo 1 > "$S/fus"
+for kind in deny ignore fail; do
+  touch "$S/fus.$kind"; out=$(call profiles second family); rc=$?; rm "$S/fus.$kind"
+  t "ошибка defaults $kind: замены нет" eval '[ "$rc" != 0 ] && has "$out" "не подтверждено" && eq "$(users)" "GUARD_USER=mac OPEN_USER=guest "'
+  decide; t "старому профилю закрыто" eq "$WANT" closed
+done
+t "status предупреждает о незавершённой настройке" has "$(command_of status)" "настройка профилей не завершена"
+echo 1 > "$S/fus"; touch "$S/fus.kill"
+out=$(command_of profiles 'profiles() { apply_profiles second family; }'); rc=$?; rm "$S/fus.kill"
+t "обрыв сразу после defaults" eval 'eq "$rc" 137 && eq "$(cat "$S/fus")" 0 && [ -e "$SETTINGS.new" ]'
+decide; t "обычный интернет не открылся прежнему профилю" eq "$WANT" closed
+out=$(call profiles second family); rc=$?
+t "повтор завершает запись и напоминает о перезагрузке" eval 'eq "$rc" 0 && has "$out" "Перезагрузи Mac" && eq "$(users)" "$both" && [ ! -e "$SETTINGS.new" ]'
+was=$(cat "$S/jobs/$M")
+out=$(call eval 'mv() { return 1; }; profiles all'); rc=$?
+t "ошибка mv не трогает прежний файл или службу" eval '[ "$rc" != 0 ] && eq "$(users)" "$both" && eq "$(cat "$S/jobs/$M")" "$was" && [ -f "$SETTINGS.new" ]'
+load_settings "$SETTINGS"; family_free
+out=$(call eval 'mv() { command mv "$@" && kill -KILL $$; }; profiles all'); rc=$?
+t "обрыв после mv до перезапуска" eval 'eq "$rc" 137 && eq "$(users)" "$all" && eq "$(cat "$S/jobs/$M")" "$was" && [ ! -e "$SETTINGS.new" ]'
+decide; t "после обрыва старый процесс не откроет сеть" eq "$WANT" closed
+out=$(call eval 'run() { return 1; }; profiles one'); rc=$?
+t "сигнал службе не дошёл" eval '[ "$rc" != 0 ] && has "$out" "не перезапущена" && eq "$(users)" "$one"'
+t "повтор после обрыва перезапускает службу" eval 'call profiles all >/dev/null && loaded && [ "$(cat "$S/jobs/$M")" != "$was" ]'
+command_of off >/dev/null; : > "$S/calls"
+t "all при выключенной защите" eval 'call profiles all >/dev/null && eq "$(users)" "$all" && unloaded && ! grep -qE "launchctl (kill|enable|bootstrap)" "$S/calls"'
+out=$(command_of off); t "off говорит обо всех" eval 'has "$out" "программы всех профилей" && ! grep -q defaults "$S/calls"'
+t "second-user по-прежнему доступен после all" eval 'call second_user family >/dev/null && eq "$(users)" "$both"'
+fi
+
+if [ "$PART" = allusers ]; then
+for bad in 'OPEN_USER=family\nALL_USERS=1' 'ALL_USERS=0' 'ALL_USERS=1\nALL_USERS=1' 'ALL_USERS=1\nUNKNOWN=1'; do
+  printf 'GUARD_USER=mac\n%b\n' "$bad" > "$T/c"
+  t "повреждённый вариант отвергнут" no load_settings "$T/c"
+done
+printf 'GUARD_USER=mac\nOPEN_USER=\nALL_USERS=1\n' > "$SETTINGS"
+reset; echo 1 > "$S/fus"; echo error > "$S/session"
+for owner in 0:root 499:guest 502:root 501:mac 501:loginwindow 502:502 503:unknown -1:mac 0x501:family ''; do
+  echo "$owner" > "$S/owner"; decide; t "all, $owner закрыто" eq "$WANT" closed
+done
+echo 500:guest > "$S/owner"; tick
+t "uid 500 через VPN с DNS" eval 'eq "$MODE" tunnel && has_tun && [ -f "$S/dns" ]'
+t "физический выход только к VPN от root, нет открытого режима" eval 'grep -q "port 51820 user root" "$S/pf.rules" && ! grep -q "user 502" "$S/pf.rules" && ! grep -q defaults "$S/calls"'
+echo 501:family > "$S/owner"; tick
+t "смена обычного профиля сохраняет проверенный туннель" eval 'eq "$MODE" tunnel && eq "$(wc -l < "$S/wgpids" | tr -d " ")" 1 && [ -f "$S/dns" ]'
+t "служба подтвердила свой вариант" settings_applied
+t "состояние прежней службы не годится" no eval '( ALL_USERS=; settings_applied )'
+rm "$S/dns"; tick; t "пропал DNS, сеть закрыта" shut
+NEXT_TRY=0; tick; echo 0:root > "$S/owner"; tick
+t "окно входа закрывает туннель и убирает DNS" eval 'shut && [ ! -f "$S/dns" ]'
+echo 502:mac > "$S/owner"; tick; echo 1 > "$TRIAL"; echo 501:family > "$S/owner"; tick
+t "конец пробы закрывает сеть любому профилю" eval 'shut && [ ! -f "$S/dns" ]'
+rm "$TRIAL"; tick; rm "$S/owner"; tick 2>/dev/null; t "ошибка чтения консоли закрывает сеть" shut
+echo 501:family > "$S/owner"; touch "$PROXYFILE" "$S/px.stuck"; echo "127.0.0.1 17895" > "$S/px.web.Wi-Fi"
+tick; t "не убран оставшийся прокси, туннель закрыт" eval 'shut && [ -f "$PROXYFILE" ]'
+rm "$S/px.stuck"; tick; t "повтор убрал прокси и вернул VPN" eval 'has_tun && [ ! -f "$PROXYFILE" ]'
+protected; echo tunnel > "$S/job.mode"; wait_for 10 grep -q '^mode=tunnel' "$RUN/state"
+t "proxy-on в all запрещён" has "$(call proxy_command on)" "прокси приложения недоступен"
+printf 'GUARD_USER=mac\nOPEN_USER=\n' > "$SETTINGS"
+for kind in web secureweb; do echo "127.0.0.1 17895" > "$S/px.$kind.Wi-Fi"; done
+t "при потере метки системная настройка не меняется, all отклонён" eval '! call profiles all >/dev/null && [ -f "$S/px.web.Wi-Fi" ] && ! grep -q ALL_USERS "$SETTINGS"'
+touch "$PROXYFILE" "$S/px.stuck"; echo "127.0.0.1 17895" > "$S/px.web.Wi-Fi"
+t "свой прокси не убирается -> all не включается" eval '! call profiles all >/dev/null && [ -f "$PROXYFILE" ] && ! grep -q ALL_USERS "$SETTINGS"'
+rm "$S/px.stuck"; t "при переходе к all прокси убран" eval 'call profiles all >/dev/null && [ ! -e "$PROXYFILE" ] && [ ! -e "$S/px.web.Wi-Fi" ]'
+fi
+
+if [ "$PART" = second ]; then
+users() { tr '\n' ' ' < "$SETTINGS"; }
+both="GUARD_USER=mac OPEN_USER=family "; one="GUARD_USER=mac OPEN_USER= "
+protected; was=$(cat "$S/jobs/$M")
+out=$(call second_user --none); rc=$?
+t "second-user --none: убран" eval 'eq "$rc" 0 && has "$out" "Второй профиль убран" && eq "$(users)" "$one"'
+t "second-user: служба перезапущена, защита не снималась" eval 'loaded && [ "$(cat "$S/jobs/$M")" != "$was" ] && no grep -qE "launchctl (bootout|disable)|pfctl .*-F rules|setnetworkserviceenabled .* on" "$S/calls"'
+echo 1 > "$S/fus"; out=$(command_of status)
+t "status: второго профиля нет, переключение не важно" eval 'has "$out" "Профиль с VPN: mac" && has "$out" "Второй профиль: не задан" && no has "$out" "ереключение" && no has "$out" "mac: "' >/dev/null
+out=$(call second_user family); t "second-user: задан, о переключении сказано" eval 'eq "$(users)" "$both" && has "$out" "быстрое переключение" && has "$(command_of status)" "Второй профиль: family"'
+was=$(cat "$S/jobs/$M")
+for bad in '' mac 'a b' nouser; do t "second-user «$bad» отказал" no call second_user "$bad" >/dev/null; done
+hold; t "second-user при занятой метке отказал" no call second_user --none >/dev/null; kill -KILL "$H"; wait "$H" 2>/dev/null
+echo 5 > "$S/lc.code"; t "second-user: launchd молчит -> отказ" no call second_user --none >/dev/null; rm "$S/lc.code"
+t "после отказов ничего не изменилось" eval 'eq "$(users)" "$both" && eq "$(cat "$S/jobs/$M")" "$was" && [ ! -e "$SETTINGS.new" ]'
+# Второй профиль удалили из macOS: защита закрыта, но убрать его можно.
+printf 'GUARD_USER=mac\nOPEN_USER=gone\n' > "$SETTINGS"; t "исчезнувший профиль можно убрать" eval 'call second_user --none >/dev/null && eq "$(users)" "$one"'
+echo 'EVIL=1' > "$SETTINGS"; t "испорченные настройки не перезаписаны" eval '! call second_user family >/dev/null && eq "$(users)" "EVIL=1 "'
+printf 'GUARD_USER=mac\nOPEN_USER=\n' > "$SETTINGS"; command_of off >/dev/null; : > "$S/calls"
+t "second-user при выключенной защите ничего не запускает" eval 'call second_user family >/dev/null && eq "$(users)" "$both" && unloaded && no grep -qE "launchctl (kill|enable|bootstrap)" "$S/calls"'
+
+# Установка без второго профиля.
+/bin/bash "$SRC/uninstall.sh" --yes >/dev/null 2>&1
+for f in wg wggo; do printf '#!/bin/sh\n' > "$T/$f"; chmod +x "$T/$f"; done; conf > "$T/new.conf"
+out=$(/bin/bash "$SRC/install.sh" --wg-conf "$T/new.conf" --wg "$T/wg" --wireguard-go "$T/wggo" --guard-user mac --yes 2>&1); rc=$?
+t "install без второго профиля" eval 'eq "$rc" 0 && eq "$(users)" "$one" && loaded && has "$out" "Второго профиля нет"'
+t "install: пустое имя второго профиля -> отказ" has "$(/bin/bash "$SRC/install.sh" --guard-user mac --open-user "" 2>&1)" "нет значения"
 fi
 
 if [ "$PART" = proxy ]; then
@@ -1006,24 +1399,35 @@ t "status: прокси включён" eval 'has "$(command_of status)" "Про
 t "proxy-on: повтор безвреден" eval 'call proxy_command on >/dev/null && eq "$(px)" "$ours"'
 echo "192.0.2.77 8080" > "$S/px.web.Old Adapter"
 t "proxy-off: убрана только наша настройка" eval 'eq "$(call proxy_command off)" "Прокси выключен" && eq "$(px)" " 1 192.0.2.77 8080;" && [ ! -f "$PROXYFILE" ]'
-: > "$S/calls"; t "proxy-off: повтор ничего не трогает" eval 'call proxy_command off >/dev/null && ! grep -q networksetup "$S/calls"'
+: > "$S/calls"; t "proxy-off: повтор ничего не меняет" eval 'call proxy_command off >/dev/null && ! grep -q "networksetup.*-set" "$S/calls"'
+rm -f "$S"/px.*; call proxy_command on >/dev/null; rm "$PROXYFILE"; t "proxy-off: метка пропала, а настройка осталась -> убрана" eval 'call proxy_command off >/dev/null && [ -z "$(px)" ]'
+echo "192.0.2.77 8080" > "$S/px.web.Old Adapter"
 rm -f "$S"/px.*
 
 for v in 'HTTPEnable : 1' 'SOCKSEnable : 1' 'ProxyAutoConfigEnable : 1'; do echo "  $v" > "$S/px.system"
   out=$(call proxy_command on); rc=$?; t "чужой прокси (${v% : 1}) -> отказ" eval '[ "$rc" != 0 ] && has "$out" "другой прокси" && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'; done
 t "status: чужой прокси" eval 'has "$(command_of status)" "Прокси: в macOS стоит другой"'; rm "$S/px.system"
+echo "192.0.2.77 8080" > "$S/px.secureweb.USB 10_100 LAN"; out=$(call proxy_command on); rc=$?
+t "чужой прокси на другой сетевой службе не затёрт" eval '[ "$rc" != 0 ] && has "$out" "стоит другой прокси" && eq "$(px)" " 1 192.0.2.77 8080;" && [ ! -f "$PROXYFILE" ]'; rm -f "$S"/px.*
 touch "$S/px.ignored"; out=$(call proxy_command on); rc=$?; rm "$S/px.ignored"
 t "macOS не применила -> отказ, всё убрано" eval '[ "$rc" != 0 ] && has "$out" "Настройка возвращена" && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
 touch "$S/px.fail"; out=$(call proxy_command on); rc=$?; rm "$S/px.fail"
 t "networksetup отказал -> отказ, всё убрано" eval '[ "$rc" != 0 ] && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
 call proxy_command on >/dev/null
-for v in stuck noread; do touch "$S/px.$v"; out=$(call proxy_command off); rc=$?; rm "$S/px.$v"
+for v in stuck noread code; do touch "$S/px.$v"; out=$(call proxy_command off); rc=$?; rm "$S/px.$v"
   t "proxy-off ($v): не убран -> не успех, метка осталась" eval '[ "$rc" != 0 ] && [ -f "$PROXYFILE" ]'; done
 hold; t "при занятой метке отказ" no call proxy_command off >/dev/null; kill -KILL "$H"; wait "$H" 2>/dev/null
 out=$(call off); rc=$?; t "off убирает прокси" eval 'eq "$rc" 0 && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
 out=$(call proxy_command on); rc=$?; t "защита выключена -> прокси не включить" eval '[ "$rc" != 0 ] && has "$out" "поверх работающего VPN" && [ -z "$(px)" ]'
 
 start_tunnel; WHY=; proxy_on; t "прокси стоит" eq "$(px)" "$ours"
+tick; touch "$S/relay.dead"; tick; tick; rm "$S/relay.dead"; tick; t "посредник пропал ненадолго: прокси на месте" eq "$(px)" "$ours"
+touch "$S/relay.dead"; tick; tick; tick; t "приложение закрылось, не убрав прокси: убирает служба, VPN работает" eval 'eq "$MODE" tunnel && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
+rm "$S/relay.dead"; proxy_on; touch "$S/relay.dead"
+# Идёт команда, например proxy-on снова открытого приложения: уборка стёрла бы её метку.
+hold; for v in 1 2 3 4; do tick; done; t "идёт команда: служба прокси не трогает" eval 'eq "$(px)" "$ours" && [ -f "$PROXYFILE" ]'
+kill -KILL "$H"; wait "$H" 2>/dev/null; tick; t "команда закончилась: прокси убран" eval '[ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
+rm "$S/relay.dead"; proxy_on
 echo closed > "$S/hs"; tick; t "VPN пропал: прокси остаётся, сеть закрыта" eval 'shut && eq "$(px)" "$ours"'
 family_free; NEXT_TRY=0; tick; tick; t "второй профиль: прокси убран" eval 'eq "$MODE" open && [ -z "$(px)" ] && [ ! -f "$PROXYFILE" ]'
 start_tunnel; proxy_on; touch "$S/px.stuck"; family_free; tick; tick
@@ -1064,6 +1468,10 @@ t "uninstall: всё удалено, сеть открыта" eval 'unloaded && 
 MAXSEC=25; t "install прошёл, метка взята один раз" fast x eval 'setup > "$T/in.out" || { cat "$T/in.out"; false; }'
 t "install: обе службы работают, метка свободна" eval 'loaded && "$LOCKF" -s -k -t 0 "$LOCK" /usr/bin/true'
 /bin/bash "$SRC/uninstall.sh" --yes >/dev/null 2>&1
+# Папку между проверкой и установкой создала другая установка: её файлы откат не трогает.
+sed 's/^\. "\$SRC\/vpn-guard.sh"$/&; mkdir() { command mkdir -p "$BASE"; : > "$BASE\/other"; command mkdir "$@"; }/' "$SRC/install.sh" > "$SRC/race.sh"
+out=$(/bin/bash "$SRC/race.sh" --wg-conf "$T/new.conf" --wg "$T/wg" --wireguard-go "$T/wggo" --guard-user mac --yes 2>&1); rc=$?
+t "две установки сразу: чужая не откатывается" eval '[ "$rc" != 0 ] && has "$out" "другая установка" && [ -f "$BASE/other" ] && ! has "$out" "Откат" >/dev/null'; rm -rf "$BASE"
 # Служба не стартует: откат внутри install берёт метку повторно и тоже не зависает.
 touch "$S/fail.bootstrap.$M"; out=$(setup); rc=$?
 t "install с ошибкой откатился" eval '[ "$rc" != 0 ] && has "$out" "Откат выполнен" && unloaded && [ ! -e "$BASE" ]'

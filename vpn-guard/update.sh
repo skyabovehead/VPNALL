@@ -7,6 +7,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)" || exit 1
 . "$SRC/vpn-guard.sh"
 SCRIPT="$BASE/vpn-guard.sh"
 [ -d "$BASE" ] && [ -f "$PLIST" ] && [ -f "$WATCH_PLIST" ] || die "vpn-guard не установлен: нужен install.sh"
+[ -x "$TIMEOUT" ] || die "нет $TIMEOUT: нужна macOS 27 или новее"
 /bin/bash -n "$SRC/vpn-guard.sh" || die "ошибка в новом vpn-guard.sh"
 cmp -s "$SRC/local.vpn-guard.plist" "$PLIST" && cmp -s "$SRC/local.vpn-guard-watchdog.plist" "$WATCH_PLIST" ||
   die "изменились файлы служб: нужны uninstall.sh и install.sh"

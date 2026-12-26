@@ -7,23 +7,51 @@ import Testing
 
     @Test(arguments: GuardCommand.allCases)
     func requestRoundTrip(command: GuardCommand) throws {
-        let request = try #require(BridgeRequest(command: command, authorization: command.weakensProtection ? ticket : nil,
-                                                  server: command.needsServer ? ServerName("US-MA-301") : nil))
+        let request = try #require(BridgeRequest(command: command, authorization: command.needsPassword ? ticket : nil,
+                                                  server: command.needsServer ? ServerName("US-MA-301") : nil,
+                                                  config: command.needsConfig ? Data(repeating: 0xFF, count: BridgeProtocol.maxConfigBytes) : nil,
+                                                  profileMode: command.needsProfiles ? .second("family") : nil))
         let line = request.encoded()
-        #expect(line.count <= BridgeProtocol.maxRequestBytes)
+        #expect(line.count <= (command.needsConfig ? BridgeProtocol.maxRequestBytes : BridgeProtocol.maxShortRequestBytes))
         #expect(BridgeRequest.decode(line) == request)
     }
 
     @Test func onlyWeakeningCommandsCarryTicket() {
-        #expect(GuardCommand.allCases.filter(\.weakensProtection) == [.off])
+        #expect(GuardCommand.allCases.count == 11)
+        #expect(GuardCommand.allCases.filter(\.weakensProtection) == [.off, .profiles])
+        #expect(GuardCommand.allCases.filter(\.needsPassword) == [.off, .addServer, .profiles])
         #expect(BridgeRequest(command: .off) == nil)
         #expect(BridgeRequest(command: .status, authorization: ticket) == nil)
         #expect(BridgeRequest(command: .off, authorization: ticket.dropLast()) == nil)
     }
 
+    @Test func profilesHaveStrictArguments() throws {
+        let hex = String(repeating: "a", count: 64), longest = String(repeating: "A", count: 32)
+        func parse(_ suffix: String) -> BridgeRequest? {
+            BridgeRequest.decode(Data("VPNALL/1 profiles \(suffix)\n".utf8))
+        }
+        for mode in [ProfileMode.one, .all, .second("_home-2.1"), .second(longest)] {
+            let request = try #require(parse(hex + " " + mode.arguments.joined(separator: " ")))
+            #expect(request.profileMode == mode && request.authorization?.count == 32)
+            #expect(BridgeRequest.decode(request.encoded()) == request)
+        }
+        #expect(BridgeRequest(command: .profiles, profileMode: .all) == nil)
+        #expect(BridgeRequest(command: .off, authorization: ticket, profileMode: .one) == nil)
+        #expect(BridgeRequest(command: .profiles, authorization: ticket, config: Data([1]), profileMode: .one) == nil)
+        #expect(BridgeRequest(command: .profiles, authorization: ticket, profileMode: .second("bad\nname")) == nil)
+        for bad in ["one", "all", "second home", hex, "\(hex)  all", "\(hex) All", "\(hex) one ", "\(hex) one home", "\(hex) second",
+                    "\(hex) second x y", "\(hex) all home", "\(hex.uppercased()) all", "\(hex.dropLast()) all"] {
+            #expect(parse(bad) == nil)
+        }
+        for name in ["", "--none", "a b", "9", "a;", "x\nroot", ".x", "я", "a\0b", "a\rb", "x/y", longest + "x", "$(id)", "a\u{301}"] {
+            #expect(!ProfileMode.second(name).isValid)
+            #expect(parse("\(hex) second \(name)") == nil)
+        }
+    }
+
     @Test func onlyUseCarriesServer() throws {
         let server = try #require(ServerName("NL-FREE-12"))
-        #expect(GuardCommand.allCases.filter(\.needsServer) == [.use])
+        #expect(GuardCommand.allCases.filter(\.needsServer) == [.use, .removeServer])
         #expect(BridgeRequest(command: .use) == nil)
         #expect(BridgeRequest(command: .on, server: server) == nil)
         #expect(BridgeRequest(command: .off, authorization: ticket, server: server) == nil)
@@ -37,8 +65,27 @@ import Testing
         #expect(BridgeRequest.decode(Data("VPNALL/1 use \(text)\n".utf8)) == nil)
     }
 
+    @Test func onlyAddServerCarriesConfig() throws {
+        let config = Data("ключ".utf8), hex = String(repeating: "a", count: 64)
+        #expect(GuardCommand.allCases.filter(\.needsConfig) == [.addServer])
+        #expect(BridgeRequest(command: .addServer, authorization: ticket, config: config) != nil)
+        #expect(BridgeRequest(command: .addServer, config: config) == nil && BridgeRequest(command: .addServer, authorization: ticket) == nil)
+        #expect(BridgeRequest(command: .addServer, authorization: ticket, config: Data()) == nil)
+        #expect(BridgeRequest(command: .addServer, authorization: ticket, config: Data(count: BridgeProtocol.maxConfigBytes + 1)) == nil)
+        #expect(BridgeRequest(command: .off, authorization: ticket, config: config) == nil && BridgeRequest(command: .on, config: config) == nil)
+        #expect(BridgeRequest.decode(Data("VPNALL/1 add-server \(hex) YQ==\n".utf8))?.config == Data("a".utf8))
+        for bad in ["add-server", "add-server YQ==", "add-server \(hex)", "add-server \(hex) ", "add-server \(hex) YQ", "add-server \(hex) YR==", "add-server \(hex) YQ== x",
+                    "add-server \(hex) ../wg", "off \(hex) YQ==", "use NL-1 YQ==", "on \(hex) YQ=="] {
+            #expect(BridgeRequest.decode(Data("VPNALL/1 \(bad)\n".utf8)) == nil, "\(bad)")
+        }
+    }
+
     @Test func longestServerName() {
         #expect(ServerName("NL-" + String(repeating: "A", count: 29)) != nil)
+        // Прежняя копия сервера с самым длинным именем. Другим хвостам запаса нет.
+        for (tail, isGood) in [("-OLD", true), ("-OLD2", true), ("-OLD9", true), ("-OLD1", false), ("-OLD10", false), ("-ALD", false), ("-OLD-OLD", false)] {
+            #expect((ServerName("NL-" + String(repeating: "A", count: 29) + tail) != nil) == isGood, "\(tail)")
+        }
     }
 
     @Test(arguments: [
@@ -57,7 +104,9 @@ import Testing
             seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
             return Int(seed % UInt64(limit))
         }
-        let valid = ["VPNALL/1 status\n", "VPNALL/1 on\n", "VPNALL/1 use NL-825\n", "VPNALL/1 off \(String(repeating: "a", count: 64))\n"].map { Array($0.utf8) }
+        let valid = ["VPNALL/1 status\n", "VPNALL/1 on\n", "VPNALL/1 use NL-825\n", "VPNALL/1 off \(String(repeating: "a", count: 64))\n",
+                     "VPNALL/1 profiles \(String(repeating: "a", count: 64)) second home\n",
+                     "VPNALL/1 remove-server NL-825\n", "VPNALL/1 add-server \(String(repeating: "a", count: 64)) YWJj\n"].map { Array($0.utf8) }
         let pieces = [";id", "$(id)", "`", "\0", "../", " ", "\r", "\n", "|", "-", "'", "É"].map { Array($0.utf8) }
         var accepted = 0
         for _ in 0..<50_000 {
@@ -125,7 +174,7 @@ import Testing
         errors += BridgeFailure.allCases.map(GuardError.rejected)
         errors += GuardCommand.allCases.map { .commandFailed($0, output: "") }
         for error in errors { #expect(!error.message.isEmpty) }
-        #expect(GuardError.guardNotInstalled.hint?.contains("требуется установка") == true)
+        #expect(GuardError.guardNotInstalled.hint?.contains("«Помощь»") == true)
     }
 
     @Test func failedCommandShowsLastLine() {

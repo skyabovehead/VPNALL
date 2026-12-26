@@ -35,13 +35,19 @@ extension GuardUIState {
         guard let status else { return [] }
         var notes: [GuardNote] = []
         // Когда защита просто выключена, эти строки повторили бы заголовок.
-        if !status.switchedOff { notes += status.problems.map { GuardNote(kind: .problem, text: $0.capitalizedFirst) } }
+        // О незаконченной смене профилей заголовок говорит, только если её можно закончить отсюда. Чужие проблемы не прячем никогда.
+        notes += status.otherProblems.map { GuardNote(kind: .problem, text: ScriptText.message($0).capitalizedFirst) }
+        if status.profilesUnfinished, !needsProfiles {
+            notes.append(GuardNote(kind: .problem, text: tr("Смена профилей не закончена. Когда защита заработает, выбери вариант ещё раз: «Настройки» > «Профили».",
+                                                            "The account change did not finish. Once the protection works, choose an option again: Settings > Accounts.")))
+        }
         if !status.disabledServices.isEmpty {
-            notes.append(GuardNote(kind: .barrier, text: "Сеть выключена запасным барьером: \(status.disabledServices.joined(separator: ", "))"))
+            notes.append(GuardNote(kind: .barrier, text: tr("Защита отключила сетевые службы: ", "The protection turned off network services: ")
+                + status.disabledServices.joined(separator: ", ")))
         }
         // Пока на экране другой профиль, важно, вышел ли защищённый: иначе интернета здесь не будет.
         if let user = status.guardedUser, user != status.consoleUser, let session = status.guardedSession, session != "вышел полностью" {
-            notes.append(GuardNote(kind: .session, text: "Профиль \(user): \(session)"))
+            notes.append(GuardNote(kind: .session, text: tr("Профиль \(user): \(session)", "Account \(user): \(ScriptText.message(session))")))
         }
         notes += status.warnings.compactMap { warning in
             // В защищённом профиле это не неисправность, а сведение о соседнем.
@@ -49,13 +55,20 @@ extension GuardUIState {
                 // Без защиты интернет открыт всем, и строка была бы неправдой.
                 if status.switchedOff { return nil }
                 return GuardNote(kind: status.consoleUser == status.guardedUser || status.guardedUser == nil ? .hint : .warning,
-                                 text: "У \(match.1) интернета не будет, пока включено быстрое переключение пользователей.")
+                                 text: tr("У \(match.1) интернета не будет, пока включено быстрое переключение пользователей. Как исправить: «Настройки» > «Профили».",
+                                          "\(match.1) will have no internet while fast user switching is on. To fix it: Settings > Accounts."))
             }
-            return GuardNote(kind: .warning, text: warning.capitalizedFirst)
+            if status.secondUserMissing, warning.contains(" нет в macOS, ") {
+                return GuardNote(kind: .warning, text: tr("Не нахожу профиль \(status.secondUser ?? "") на этом Mac. Если ты его удалил, выбери другой вариант: «Настройки» > «Профили».",
+                                                          "Account \(status.secondUser ?? "") cannot be found on this Mac. If you deleted it, choose another option: Settings > Accounts."))
+            }
+            return GuardNote(kind: .warning, text: ScriptText.message(warning).capitalizedFirst)
         }
-        if let trial = status.trial { notes.append(GuardNote(kind: .trial, text: trial)) }
+        // После срока то же самое говорит заголовок.
+        if let trial = status.trial, !isTrialOver { notes.append(GuardNote(kind: .trial, text: ScriptText.message(trial))) }
         if status.server != nil, status.otherServers.isEmpty {
-            notes.append(GuardNote(kind: .hint, text: "Чтобы менять страну, добавь файлы Proton в Терминале командой add\u{2011}server, см. README."))
+            notes.append(GuardNote(kind: .hint, text: tr("Чтобы менять страну, добавь ещё серверы: «Настройки» > «VPN».",
+                                                         "To change countries, add more servers: Settings > VPN.")))
         }
         return notes
     }

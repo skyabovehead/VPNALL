@@ -1,5 +1,8 @@
 ПЛОХО: launchd не отвечает, загружена ли служба local.vpn-guard
 Служба local.vpn-guard-watchdog: загружена
+Профиль с VPN: mac
+Второй профиль: family
+Вариант профилей: second
 Прокси: выключен
 На экране: mac
 mac: ещё работает - Finder (640), node (y) (711)

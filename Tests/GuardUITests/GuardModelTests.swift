@@ -7,6 +7,7 @@ import Testing
 actor FakeService: GuardService {
     private(set) var sent: [GuardCommand] = []
     private(set) var servers: [ServerName?] = []
+    private(set) var configs: [String] = []
     private var replies: [GuardCommand: Result<BridgeResponse, GuardError>] = [:]
     private var held: [CheckedContinuation<Void, Never>] = []
     private var holding = false
@@ -16,9 +17,10 @@ actor FakeService: GuardService {
     func release() { holding = false; held.forEach { $0.resume() }; held = [] }
     var waiting: Int { held.count }
 
-    func send(_ command: GuardCommand, server: ServerName?) async throws -> BridgeResponse {
+    func send(_ command: GuardCommand, server: ServerName?, config: Data?, profileMode: ProfileMode?) async throws -> BridgeResponse {
         sent.append(command)
         servers.append(server)
+        if let config { configs.append(String(decoding: config, as: UTF8.self)) }
         let result = replies[command]
         if holding { await withCheckedContinuation { held.append($0) } }
         return try result?.get() ?? BridgeResponse(command: command, exitCode: 0)
@@ -30,33 +32,8 @@ actor FakeService: GuardService {
     let clock = Clock()
     let service = FakeService()
 
-    private func makeModel(_ paths: Set<String> = [InstallationProbe.guardDirectory, BridgeProtocol.socketPath], forceDemo: Bool = false) -> GuardModel {
-        GuardModel(live: service, demo: DemoGuardService(delay: .zero), forceDemo: forceDemo,
-                   installation: { InstallationProbe { paths.contains($0) } }, clock: { [clock] in clock.now })
-    }
-
-    @Test func startSource() {
-        #expect(makeModel([]).ui.source == .demo)
-        #expect(makeModel([InstallationProbe.guardDirectory]).ui.source == .live)
-        #expect(makeModel().ui.source == .live)
-        #expect(makeModel(forceDemo: true).ui.source == .demo)
-    }
-
-    @Test func demoWorksWithoutInstallationAndNeverCallsBridge() async {
-        let model = makeModel([])
-        await model.tick()
-        #expect(model.ui.indicator == .closed)
-        model.ask(.off)
-        await model.perform(.off)
-        #expect(model.ui.title == "Защита выключена")
-        await model.perform(.on)
-        #expect(model.ui.indicator == .open)
-        model.ask(.on)
-        await model.perform(.on)
-        #expect(model.ui.indicator == .closed)
-        await model.select(.failed)
-        #expect(model.ui.indicator == .failed)
-        #expect(await service.sent.isEmpty)
+    private func makeModel(_ paths: Set<String> = [InstallationProbe.guardDirectory, BridgeProtocol.socketPath]) -> GuardModel {
+        GuardModel(service: service, installation: { InstallationProbe { paths.contains($0) } }, clock: { [clock] in clock.now })
     }
 
     @Test func liveWithoutBridgeIsUnknown() async {
@@ -69,13 +46,14 @@ actor FakeService: GuardService {
         #expect(await service.sent.isEmpty)
     }
 
-    @Test func liveModeWithoutInstallationExplainsItself() async {
+    @Test func withoutInstallationExplainsItself() async {
         let model = makeModel([])
-        await model.select(.live)
+        await model.tick()
         #expect(model.ui.refreshError == .guardNotInstalled)
         #expect(model.ui.indicator == .unknown)
-        #expect(model.ui.subtitle == "vpn-guard не установлен")
-        #expect(model.ui.refreshError?.hint?.contains("требуется установка") == true)
+        #expect(model.ui.title == "Защита не установлена" && model.ui.look == .unknown)
+        #expect(!model.ui.canTurnOn && !model.ui.canTurnOff && model.ui.helpTopic == .install)
+        #expect(await service.sent.isEmpty)
     }
 
     @Test func pollingInterval() async {
@@ -119,15 +97,6 @@ actor FakeService: GuardService {
         model.ask(.off)
         await model.perform(.off)
         #expect(await service.servers == [nil, server, nil, nil, nil])
-    }
-
-    @Test func demoServerKeepsScenario() async throws {
-        let model = makeModel([])
-        await model.tick()
-        await model.select(.closed)
-        model.ask(.use, server: try #require(model.ui.switchableServers.first))
-        await model.perform(.use)
-        #expect(model.scenario == .closed && model.ui.title == "Интернет закрыт")
     }
 
     @Test func failedActionKeepsErrorAfterRefresh() async {
@@ -190,6 +159,7 @@ actor FakeService: GuardService {
         await service.reply(to: .journal, .success(BridgeResponse(command: .journal, output: "строка журнала")))
         await service.reply(to: .diagnostics, .failure(.timedOut))
         let model = makeModel()
+        model.tab = .status
         await model.loadDetails()
         #expect(model.detailText == tunnelText)
         model.tab = .journal
